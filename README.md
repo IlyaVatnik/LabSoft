@@ -11,6 +11,7 @@ State University.
 	* *pip install thorlabs-apt* - Thorlabs controller module
 	* *pip install instrumentkit* - Shutter controller module. 
 	As I remember, it should be changed a little to work.
+	* *pip install opencv-python-headless* - Capture frames from the USB microscope (focus/gap module).
 4. Run Spyder and open a program you want to use. Start it.
 
 ## Content
