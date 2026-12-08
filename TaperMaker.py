@@ -10,8 +10,8 @@ import time
 from common.Common import Worker, CommonClass
 
 
-_version_='2.16'
-_date_='17.07.21'
+_version_='2.17'
+_date_='07.12.26'
 
 class MainApp(CommonClass, ui.Ui_MainWindow):
     def __init__(self):
@@ -121,6 +121,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.TurnLaserOnButton.clicked.connect(self.TurnLaserOnClicked)
         self.MoveOutButton.clicked.connect(self.moveOutClicked)
         self.OpenShutter.clicked.connect(self.OpenShutterClicked)
+        self.Find_L_heating.clicked.connect(self.find_L_heating)
 
         self.MoveLeftStageLeftButton.clicked.connect(lambda :self.moveSingleStage(motor1,-float(self.MoveLeftStageField.text())))
         self.MoveLeftStageRightButton.clicked.connect(lambda :self.moveSingleStage(motor1,float(self.MoveLeftStageField.text())))
@@ -206,7 +207,27 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             self.logText('Stage moved')
         except:
             self.logWarningText(str(sys.exc_info()[1]))
-            
+  
+    def find_L_heating(self):
+        try:
+            self.Laser.setPower(self.PowerArray[0])
+            self.Laser.setOn()
+            self.NumberOfCycleField.setText("Heating up the tube")
+            self.isNotStarted.wait(self.timeToHeatUpTube)
+            motor1.set_velocity_parameters(0, self.a1, self.speed_for_L_heating_determ)
+            motor2.set_velocity_parameters(0, self.a2, self.speed_for_L_heating_determ)
+            motor1.move_by(-10, False)
+            motor2.move_by(10, True)
+            self.Laser.setOff()
+            self.NumberOfCycleField.setText("Completed")
+            self.logText("Completed")
+            self.isNotStarted.set()
+            winsound.Beep(self.frequency, 2*self.duration)
+        except:
+            self.logWarningText(str(sys.exc_info()[1]))
+            self.Laser.setOff()
+            return
+        
  
     def start(self):
         try:
@@ -297,12 +318,12 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             self.logText("Opened: " + fname)
             with open(self.ParametersFileName,'r') as f:
                 Dict=json.load(f)
-                self.timeToHeatUpTube, self.Home_value1,self.Home_value2,number_of_cycles,delta_S, aver_S, t_1,self.PowerArray=Dict['heat_up_time'],Dict['left_stage_home'],Dict['right_stage_home'],Dict['number_of_cycles'],Dict['delta_S'],Dict['aver_S'],Dict['t_1'],np.array(Dict['PowerArray'])
+                self.speed_for_L_heating_determ,self.timeToHeatUpTube, self.Home_value1,self.Home_value2,number_of_cycles,delta_S, aver_S, t_1,self.PowerArray=Dict['L_heat_speed'],Dict['heat_up_time'],Dict['left_stage_home'],Dict['right_stage_home'],Dict['number_of_cycles'],Dict['delta_S'],Dict['aver_S'],Dict['t_1'],np.array(Dict['PowerArray'])
                 self.logText('Loaded: '+ str(Dict))
             self.NumberOfCyclesField.setText(str(number_of_cycles))
             self.a2,self.v2,self.s2,self.a1,self.v1,self.s1=self.calculateStageSpeed(delta_S, aver_S, t_1)
             self.check_consistency_of_sequence()
-            #Аркадий здесь поменял местами индексы, так как в калкуляторе нарушено соответсвие, что первому индексу соответсвует большая скорость
+            #пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅпїЅ пїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
         except:
             self.logWarningText(str(sys.exc_info()[1]))
 
@@ -364,3 +385,5 @@ if __name__ == '__main__':
     
     main = MainApp()
     main.show()
+    if getattr(sys, 'frozen', False):
+        sys.exit(app.exec_())

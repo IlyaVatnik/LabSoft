@@ -22,8 +22,9 @@ from PyQt5 import QtCore, QtWidgets
 DEBUG = False
 
 
-_version_='2.5'
-_date_='2023.03.16'
+_version_ = '2.5'
+_date_ = '2026.12.07'
+
 
 class MplCanvas(FigureCanvasQTAgg):
     '''Canvas for combining matplotlib plots and qt graphics'''
@@ -31,63 +32,61 @@ class MplCanvas(FigureCanvasQTAgg):
     def __init__(self, parent=None, width=5, height=4, dpi=100):
         fig = Figure(figsize=(width, height), dpi=dpi)
         self.axes = fig.add_subplot(111)
-        self.axes_2=self.axes.twinx()
+        self.axes_2 = self.axes.twinx()
         super(MplCanvas, self).__init__(fig)
 
 
 class MainApp(CommonClass, ui.Ui_MainWindow):
 
     def __init__(self):
-         ''''Class initialization'''
-        
-         # Define constants
-         self.sliderZero  = 1548.195
-         self.stepsInMm = 2.5/1000   
-         self.filedir = "saves"
-         self.ERVdir = "."
-         self.IMSdir = "."
-         self.conversionFilePath = "."
-        
-         # Run initialization
-         CommonClass.__init__(self)
-         ui.Ui_MainWindow.__init__(self)
-         self.setupUi(self) 
-         self.setWindowTitle("ImpulseMaker V. "+_version_+', date  ' + _date_)
-         self.isNotStarted = threading.Event()
-         self.isNotStarted.set()        
+        ''''Class initialization'''
 
-         self.tableWidget = CustomTable(self.tab)
-         self.setupButtons()
-         self.setupBox()
+        # Define constants
+        self.sliderZero = 1548.195
+        self.stepsInMm = 2.5/1000
+        self.filedir = "saves"
+        self.ERVdir = "."
+        self.IMSdir = "."
+        self.conversionFilePath = "."
 
-         # Start to detect equipment
-         if not DEBUG:
+        # Run initialization
+        CommonClass.__init__(self)
+        ui.Ui_MainWindow.__init__(self)
+        self.setupUi(self)
+        self.setWindowTitle("ImpulseMaker V. "+_version_+', date  ' + _date_)
+        self.isNotStarted = threading.Event()
+        self.isNotStarted.set()
+
+        self.tableWidget = CustomTable(self.tab)
+        self.setupButtons()
+        self.setupBox()
+
+        # Start to detect equipment
+        if not DEBUG:
             self.threadpool.start(self.worker1)
             self.threadpool.start(self.worker2)
 
-         #define plotы for function generator        
-         self.canvas = MplCanvas(self, width=5, height=4, dpi=100)
-         toolbar = NavigationToolbar(self.canvas, self)
+        # define plotы for function generator
+        self.canvas = MplCanvas(self, width=5, height=4, dpi=100)
+        toolbar = NavigationToolbar(self.canvas, self)
 
-         layout = QtWidgets.QGridLayout(self.tab_2)
-         layout.addWidget(toolbar)
-         layout.addWidget(self.canvas)
-         
-         #define  ERV plot for correction
-         self.ERVcanvas = MplCanvas(self, dpi=70)        
-         ERVlayout = QtWidgets.QGridLayout(self.ERVView)
-         ERVlayout.addWidget(self.ERVcanvas)
-         
-         #define  correction plot for correction
-         self.corCanvas = MplCanvas(self, dpi=70)        
-         corLayout = QtWidgets.QGridLayout(self.correctionView)
-         corLayout.addWidget(self.corCanvas)
-         
-         #define interpolation scipy objects for calibration R_eff<->N_shots
-         self.N_to_dR=None
-         self.dR_to_N=None
-         
-          
+        layout = QtWidgets.QGridLayout(self.tab_2)
+        layout.addWidget(toolbar)
+        layout.addWidget(self.canvas)
+
+        # define  ERV plot for correction
+        self.ERVcanvas = MplCanvas(self, dpi=70)
+        ERVlayout = QtWidgets.QGridLayout(self.ERVView)
+        ERVlayout.addWidget(self.ERVcanvas)
+
+        # define  correction plot for correction
+        self.corCanvas = MplCanvas(self, dpi=70)
+        corLayout = QtWidgets.QGridLayout(self.correctionView)
+        corLayout.addWidget(self.corCanvas)
+
+        # define interpolation scipy objects for calibration R_eff<->N_shots
+        self.N_to_dR = None
+        self.dR_to_N = None
 
     def update_plot(self):
         '''
@@ -103,7 +102,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             try:
                 x_data = []
                 N_data = []
-                dR_data=[]
+                dR_data = []
                 num_lines = self.tableWidget.rowCount()
                 # if self.
                 for i in range(0, num_lines):
@@ -114,29 +113,29 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                     try:
                         n = int(n_item.text())
                     except:
-                        n=0
+                        n = 0
                     try:
-                        dR= float(dR_item.text())
+                        dR = float(dR_item.text())
                     except:
-                        dR=0
+                        dR = 0
 
-    
                     x_data.append(x)
                     N_data.append(n)
                     dR_data.append(dR)
-    
+
                 self.canvas.axes.cla()  # Clear the canvas.
                 self.canvas.axes_2.cla()  # Clear the canvas.
                 self.canvas.axes.plot(x_data, N_data, 'r')
                 self.canvas.axes.set_xlabel('x')
                 self.canvas.axes.set_ylabel('$N_{shots}$', color='r')
-                self.canvas.axes_2.plot(x_data,dR_data,'b')
+                self.canvas.axes_2.plot(x_data, dR_data, 'b')
                 self.canvas.axes_2.set_ylabel('$dR$', color='b')
-                
+
                 # Trigger the canvas to update and redraw.
                 self.canvas.draw()
             except:
-                self.logWarningText("Plotting failed: " + str(sys.exc_info()[1]))
+                self.logWarningText("Plotting failed: " +
+                                    str(sys.exc_info()[1]))
 
     def interfaceBlock(self, flag):
         '''Block the interface while the shooting proccess running'''
@@ -189,7 +188,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.calcCorrectionButton.clicked.connect(self.correct)
         self.x0Box.valueChanged.connect(self.corrRecalc)
         self.radiusButton.toggled.connect(lambda: self.tableWidget.changeMode(
-            self.shotsButton.isChecked())) # TODO: rename button to appropriate label
+            self.shotsButton.isChecked()))  # TODO: rename button to appropriate label
         self.modFileButton.clicked.connect(self.setConversionFile)
         self.conversionButton.clicked.connect(self.startConversion)
 
@@ -231,7 +230,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             self.periodSpinBox.setValue(int(params[2]))
 
             params = f.readline()
-            params=params.rstrip('\n')   
+            params = params.rstrip('\n')
             self.comboBox_proccesing_type.setCurrentText(str(params))
 
             params = f.readline().split()
@@ -245,10 +244,9 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 n_item = QTableWidgetItem(columns[1])
                 self.tableWidget.setItem(i, 0, x_item)
                 self.tableWidget.setItem(i, 1, n_item)
-                
+
                 r_item = QTableWidgetItem(None)
                 self.tableWidget.setItem(i, 2, r_item)
-                
 
             params = f.readline().split()
             self.startPosBox.setValue(float(params[0]))
@@ -261,7 +259,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 code = code + f.readline()
             self.codeBowser.setFontPointSize(12)
             self.codeBowser.setPlainText(code)
-            
+
             self.tableWidget.changeMode(self.shotsButton.isChecked())
 
             f.close()
@@ -291,9 +289,9 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             f.write(str(self.powerSpinBox.value()) + " ")
             f.write(str(self.openSpinBox.value()) + " ")
             f.write(str(self.periodSpinBox.value()) + "\n")
-            
+
             f.write(str(self.comboBox_proccesing_type.currentText()) + "\n")
-            
+
             f.write(str(self.annealPowerBox.value()) + " ")
             f.write(str(self.annealSpeedBox.value()))
 
@@ -332,6 +330,8 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             self.startButton.setEnabled(True)
             start_pos = self.annealStartPos.value()
             end_pos = self.annealStopPos.value()
+            Anneal_number = self.Anneal_number.value()
+
             self.Laser.setPower(self.annealPowerBox.value())
             self.Shutter.setMode(1)
             if self.Shutter.getToggle() == "1":
@@ -348,9 +348,18 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             time.sleep(10)
             self.logText("Starting to burn")
 
-            self.Shutter.setToggle()
-            self.Motor.move_to(end_pos, True)
-            self.Shutter.setToggle()
+            # будем отжигать Anneal_number раз
+            for i in range(0, Anneal_number):
+                self.Shutter.setToggle()  # видимо, открываем шаттер
+                self.Motor.move_to(end_pos, True)  # видимо, двигаем в конец
+                self.Shutter.setToggle()  # видимо, закрываем шаттер
+                # видимо, устанавливаем высокую скорость, чтобы вернуться быстро назад
+                self.Motor.set_velocity_parameters(
+                    0, 10, self.motorDefaultSpeed)
+                self.Motor.move_to(start_pos, True)
+                self.Motor.set_velocity_parameters(
+                    0, 10, self.annealSpeedBox.value())
+
             self.Laser.setOff()
             self.logText("Anneal finished")
             self.interfaceBlock(False)
@@ -363,52 +372,52 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             self.interfaceBlock(False)
 
     def start(self):
-        
+
         def _create_working_table():
-            raw_table=[]
+            raw_table = []
             for i in range(0, self.tableWidget.rowCount()):
-                    x_item = self.tableWidget.item(i, 0)
-                    n_item = self.tableWidget.item(i, 1)
-                    x = (float(x_item.text()))
-                    n = (int(n_item.text()))
-                    raw_table.append([x,n,False])
-            if self.comboBox_proccesing_type.currentText()=='Point by point':
+                x_item = self.tableWidget.item(i, 0)
+                n_item = self.tableWidget.item(i, 1)
+                x = (float(x_item.text()))
+                n = (int(n_item.text()))
+                raw_table.append([x, n, False])
+            if self.comboBox_proccesing_type.currentText() == 'Point by point':
                 return raw_table
-            elif self.comboBox_proccesing_type.currentText()=='Slice by slice':
-                table=[]
-                forward_direction=True
-                while len(raw_table)>0:
-                    temp_table=[]
-                    i=0
-                    length=len(raw_table)
-                    while i<length:
-                        t=raw_table[i]
-                        if t[1]>1:
-                            raw_table[i][1]-=1
-                            temp_table.append([t[0],1,False])
-                        elif t[1]==1:
+            elif self.comboBox_proccesing_type.currentText() == 'Slice by slice':
+                table = []
+                forward_direction = True
+                while len(raw_table) > 0:
+                    temp_table = []
+                    i = 0
+                    length = len(raw_table)
+                    while i < length:
+                        t = raw_table[i]
+                        if t[1] > 1:
+                            raw_table[i][1] -= 1
+                            temp_table.append([t[0], 1, False])
+                        elif t[1] == 1:
                             raw_table.pop(i)
-                            temp_table.append([t[0],1,False])
-                            length-=1
-                            i-=1
-                        elif t[1]==0:
+                            temp_table.append([t[0], 1, False])
+                            length -= 1
+                            i -= 1
+                        elif t[1] == 0:
                             raw_table.pop(i)
-                            length-=1
-                            i-=1
-                        i+=1
+                            length -= 1
+                            i -= 1
+                        i += 1
                     if forward_direction:
-                        temp_table.sort(key=lambda x:x[0])
-                        forward_direction=not forward_direction
+                        temp_table.sort(key=lambda x: x[0])
+                        forward_direction = not forward_direction
                     else:
-                        temp_table.sort(key=lambda x:-x[0])
-                        forward_direction=not forward_direction
-                    temp_table[-1][2]=True
-                    table=table+temp_table
+                        temp_table.sort(key=lambda x: -x[0])
+                        forward_direction = not forward_direction
+                    temp_table[-1][2] = True
+                    table = table+temp_table
                 return table
-                
+
         try:
-            
-            table=_create_working_table()
+
+            table = _create_working_table()
             print(table)
             self.startBlock(True)
 
@@ -435,7 +444,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 return
             self.logText("Laser heated. Starting process")
 
-            for ind,t in enumerate(table):
+            for ind, t in enumerate(table):
 
                 if self.isNotStarted.isSet():
                     self.Laser.setOff()
@@ -446,9 +455,9 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 self.logText("Step "+str(ind)+" of " + str(len(table))+". Processing coordinate "
                              + str(t[0]) + " with " + str(t[1]) + " times")
                 self.Motor.move_to(t[0], True)
-                if t[1]>0:
+                if t[1] > 0:
                     self.shutUp(t[1], Topen, Tperiod - Topen)
-                if t[2]: # in points where direction of processing changes
+                if t[2]:  # in points where direction of processing changes
                     time.sleep(1.5)
 
             self.Laser.setOff()
@@ -469,7 +478,8 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 self.Laser.setOff()
             except:
                 pass
-        # 
+        #
+
     def startClicked(self):
         try:
             if self.isNotStarted.isSet() == False:
@@ -535,7 +545,8 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             else:
                 for i in range(0, num):
                     x_item = QTableWidgetItem(str(xs[i]))
-                    n_item = QTableWidgetItem(str(int(self.module.func(xs[i]))))
+                    n_item = QTableWidgetItem(
+                        str(int(self.module.func(xs[i]))))
                     self.tableWidget.setItem(i, 0, x_item)
                     self.tableWidget.setItem(i, 1, n_item)
             os.remove("temp.py")
@@ -692,56 +703,61 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.Shutter.setCloseTime(Tclose)
         self.Shutter.setToggle()
         time.sleep(N * (Topen + Tclose)/1000)
-        
+
     def setConversionFile(self):
         try:
-            filepath = QFileDialog.getOpenFileName(self, "Open File", 
-                        self.conversionFilePath,"Multiple JEN file (*.mjen)")[0]
+            filepath = QFileDialog.getOpenFileName(self, "Open File",
+                                                   self.conversionFilePath, "Multiple JEN file (*.mjen)")[0]
             self.modFileEdit.setText(filepath.split('/')[-1])
             self.conversionFilePath = filepath
-            
-            
+
         except:
-            self.logWarningText("MJEN File path not set: " + str(sys.exc_info()[1]))
+            self.logWarningText(
+                "MJEN File path not set: " + str(sys.exc_info()[1]))
         try:
             with open(self.conversionFilePath, 'r') as file:
                 conversionFile = json.load(file)
             d = conversionFile["dR_avg(N)"]
-            dRtable = np.array([[i['N_shots'],i['dR_avg']] for i in d])
+            dRtable = np.array([[i['N_shots'], i['dR_avg']] for i in d])
             plt.figure()
-            plt.title('Calibration curve, P={} %, T={} ms'.format(conversionFile['laser_power'],conversionFile['open_time']))
-            plt.plot(dRtable[:,0],dRtable[:,1],'o')
+            plt.title('Calibration curve, P={} %, T={} ms'.format(
+                conversionFile['laser_power'], conversionFile['open_time']))
+            plt.plot(dRtable[:, 0], dRtable[:, 1], 'o')
             plt.xlabel('$N_{shots}$')
             plt.ylabel('$\Delta R_{eff}$, nm')
             self.logText("Calibration successfully set")
-            self.N_to_dR = interp1d(dRtable[:,0], dRtable[:,1],fill_value='extrapolate')
-            self.dR_to_N = interp1d(dRtable[:,1], dRtable[:,0],fill_value='extrapolate')
-            n_array=np.linspace(0,max(dRtable[:,0]),100)
-            plt.plot(n_array,self.N_to_dR(n_array))
+            self.N_to_dR = interp1d(
+                dRtable[:, 0], dRtable[:, 1], fill_value='extrapolate')
+            self.dR_to_N = interp1d(
+                dRtable[:, 1], dRtable[:, 0], fill_value='extrapolate')
+            n_array = np.linspace(0, max(dRtable[:, 0]), 100)
+            plt.plot(n_array, self.N_to_dR(n_array))
         except:
-            self.logWarningText(f'Wrong calibration file : {str(sys.exc_info()[1])}')
-            
+            self.logWarningText(
+                f'Wrong calibration file : {str(sys.exc_info()[1])}')
 
     def startConversion(self):
         try:
-            if self.radiusButton.isChecked(): # dReff -> N Conversion
+            if self.radiusButton.isChecked():  # dReff -> N Conversion
                 for i in range(self.tableWidget.rowCount()):
                     dR = float(self.tableWidget.item(i, 2).text())
-                    self.tableWidget.setItem(i, 1, QTableWidgetItem(str(int(self.dR_to_N(dR)))))
-            else: # N -> dReff conversion
+                    self.tableWidget.setItem(
+                        i, 1, QTableWidgetItem(str(int(self.dR_to_N(dR)))))
+            else:  # N -> dReff conversion
                 for i in range(self.tableWidget.rowCount()):
                     N = float(self.tableWidget.item(i, 1).text())
-                    self.tableWidget.setItem(i, 2, QTableWidgetItem(str(np.round(self.N_to_dR(N),3))))
-            
+                    self.tableWidget.setItem(i, 2, QTableWidgetItem(
+                        str(np.round(self.N_to_dR(N), 3))))
+
             self.tableWidget.changeMode(self.shotsButton.isChecked())
             self.logText("Conversion succeed")
         except:
             self.logWarningText(f'Conversion failed: {str(sys.exc_info()[1])}')
-        
+
         # try:
         #     with open(self.conversionFilePath, 'r') as file:
         #         conversionFile = json.load(file)
-                
+
         # # TODO: laser/file parameters check with a popup warning if needed
         #     d = conversionFile["dR_avg(N)"]
         #     if self.radiusButton.isChecked(): # dReff -> N Conversion
@@ -762,13 +778,13 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         #             #fill the value into the table
         #             dRitem = QTableWidgetItem(str(d[closestInd]['dR_avg']))
         #             self.tableWidget.setItem(i, 2, dRitem)
-            
+
         #     self.tableWidget.changeMode(self.shotsButton.isChecked())
         #     self.logText("Conversion succeed")
         # except:
         #     self.logWarningText(f'Conversion failed: {str(sys.exc_info()[1])}')
 
-    def __del__(self): #TODO: change to close event?
+    def __del__(self):  # TODO: change to close event?
         try:
             self.Laser.close()
             self.Shutter.sc._file.close()
@@ -778,7 +794,6 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             pass
         except:
             print(str(sys.exc_info()[1]))
-            
 
 
 def main():
@@ -796,3 +811,5 @@ def main():
 if __name__ == '__main__':
 
     m = main()
+    if getattr(sys, 'frozen', False):
+        sys.exit(QtWidgets.QApplication.instance().exec_())

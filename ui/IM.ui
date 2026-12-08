@@ -298,7 +298,7 @@
            <number>100</number>
           </property>
           <property name="value">
-           <number>200</number>
+           <number>2200</number>
           </property>
          </widget>
         </item>
@@ -357,9 +357,9 @@
       <property name="geometry">
        <rect>
         <x>320</x>
-        <y>150</y>
+        <y>140</y>
         <width>211</width>
-        <height>142</height>
+        <height>191</height>
        </rect>
       </property>
       <property name="title">
@@ -418,7 +418,7 @@
          <item>
           <widget class="QDoubleSpinBox" name="annealSpeedBox">
            <property name="value">
-            <double>5.000000000000000</double>
+            <double>0.500000000000000</double>
            </property>
           </widget>
          </item>
@@ -446,16 +446,16 @@
             <number>1</number>
            </property>
            <property name="minimum">
-            <double>53.000000000000000</double>
+            <double>10.000000000000000</double>
            </property>
            <property name="maximum">
-            <double>76.000000000000000</double>
+            <double>140.000000000000000</double>
            </property>
            <property name="singleStep">
             <double>0.100000000000000</double>
            </property>
            <property name="value">
-            <double>55.000000000000000</double>
+            <double>70.000000000000000</double>
            </property>
           </widget>
          </item>
@@ -472,16 +472,16 @@
             <number>1</number>
            </property>
            <property name="minimum">
-            <double>53.000000000000000</double>
+            <double>10.000000000000000</double>
            </property>
            <property name="maximum">
-            <double>76.000000000000000</double>
+            <double>150.000000000000000</double>
            </property>
            <property name="singleStep">
             <double>0.100000000000000</double>
            </property>
            <property name="value">
-            <double>75.000000000000000</double>
+            <double>76.000000000000000</double>
            </property>
           </widget>
          </item>
@@ -505,6 +505,28 @@
          </item>
         </layout>
        </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayout_3">
+         <item>
+          <widget class="QLabel" name="label">
+           <property name="text">
+            <string>number of repetitions, N=</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <layout class="QVBoxLayout" name="verticalLayout_2">
+         <item>
+          <widget class="QSpinBox" name="Anneal_number">
+           <property name="value">
+            <number>1</number>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
       </layout>
      </widget>
      <widget class="QWidget" name="formLayoutWidget_3">
@@ -513,7 +535,7 @@
         <x>320</x>
         <y>0</y>
         <width>210</width>
-        <height>146</height>
+        <height>131</height>
        </rect>
       </property>
       <layout class="QFormLayout" name="modTypeLayout">
@@ -1007,7 +1029,7 @@ p, li { white-space: pre-wrap; }
      <x>0</x>
      <y>0</y>
      <width>800</width>
-     <height>26</height>
+     <height>21</height>
     </rect>
    </property>
   </widget>

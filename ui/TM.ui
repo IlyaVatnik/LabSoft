@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>737</width>
-    <height>501</height>
+    <width>755</width>
+    <height>563</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -20,7 +20,7 @@
       <x>290</x>
       <y>180</y>
       <width>361</width>
-      <height>221</height>
+      <height>281</height>
      </rect>
     </property>
     <property name="title">
@@ -413,14 +413,27 @@
      </layout>
     </widget>
    </widget>
+   <widget class="QPushButton" name="Find_L_heating">
+    <property name="geometry">
+     <rect>
+      <x>320</x>
+      <y>470</y>
+      <width>141</width>
+      <height>23</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>Find L_heating</string>
+    </property>
+   </widget>
   </widget>
   <widget class="QMenuBar" name="menubar">
    <property name="geometry">
     <rect>
      <x>0</x>
      <y>0</y>
-     <width>737</width>
-     <height>26</height>
+     <width>755</width>
+     <height>21</height>
     </rect>
    </property>
   </widget>
