@@ -147,3 +147,21 @@ def test_save_scan(lit, tmp_path):
     paths = s.save_scan(str(tmp_path), stamp='t')
     assert os.path.exists(paths[0]) and paths[0].endswith('.csv')
     assert len(paths) == 2 and os.path.exists(paths[1])
+
+
+def test_glow_G_written_to_scan_csv(lit, tmp_path):
+    s = FocusSession(config=load_config(None))
+    res, _ = s.measure(lit)
+    s.glow_start()
+    for name in ('glow_1.jpg', 'glow_3.jpg'):
+        st, gl = s.glow_update(cv2.imread(os.path.join(DATA, name)), window_s=0.0)
+    s.glow_stop()
+    s.glow_fix(res)
+    assert s.cfg['glow_G'] == pytest.approx(st.G) and s.cfg['glow_G_max'] == pytest.approx(st.G_max)
+    s.run_scan([0.0, 1.0], move_to=lambda x: None, grab=lambda n: lit, sleep=lambda t: None)
+    path = s.save_scan(str(tmp_path))[0]
+    text = open(path, encoding='utf-8').read()
+    assert 'glow_G;%.0f' % st.G in text and 'glow_G_max;' in text
+    # a geometric fix of d0 drops the glow record
+    s.fix_focus(res)
+    assert 'glow_G' not in s.cfg

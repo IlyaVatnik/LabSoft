@@ -149,12 +149,18 @@ class FocusSession:
         if res is None or not res.ok:
             raise ValueError('нет достоверного измерения')
         self.cfg['d0_mm'] = float(res.d_mm)
+        self._clear_glow_record()     # d0 is no longer the glow focus
         self.save()
         return self.cfg['d0_mm']
 
     def reset_focus(self):
         self.cfg['d0_mm'] = None
+        self._clear_glow_record()
         self.save()
+
+    def _clear_glow_record(self):
+        for key in ('glow_G', 'glow_G_max', 'glow_saturated', 'glow_time'):
+            self.cfg.pop(key, None)
 
     # -- scale calibration by a known lens shift -------------------------
 
@@ -272,6 +278,12 @@ class FocusSession:
                 for k, v in self.summary.items():
                     w.writerow([k, v])
                 w.writerow(['d0_mm', self.d0])
+                # focus by glow, if d0 was fixed that way
+                if self.cfg.get('glow_G') is not None:
+                    w.writerow(['glow_G', '%.0f' % self.cfg['glow_G']])
+                    w.writerow(['glow_G_max', '%.0f' % self.cfg.get('glow_G_max', float('nan'))])
+                    w.writerow(['glow_saturated', self.cfg.get('glow_saturated', '')])
+                    w.writerow(['glow_time', self.cfg.get('glow_time', '')])
         paths = [csv_path]
         if self.scan_frames:
             import cv2
@@ -313,12 +325,30 @@ class FocusSession:
             st.history = st.history[-5000:]
         return st, gl
 
+    def glow_stop(self):
+        '''Glow mode switched off: remember G at that moment and its maximum
+        (they are written with d0 by glow_fix).'''
+        st = self.glow
+        if st is None or not st.history:
+            self._glow_final = None
+            return
+        self._glow_final = dict(G=float(st.G), G_max=float(st.G_max), saturated=bool(st.saturated),
+                                time=time.strftime('%Y-%m-%d %H:%M:%S'))
+
     def glow_fix(self, res):
         '''After the lighting is back: d0 = current d, beam point = glow spot.'''
         if res is None or not res.ok:
             raise ValueError('нет достоверного измерения с подсветкой')
         self.cfg['d0_mm'] = float(res.d_mm)
-        if self.glow.spot is not None:
+        fin = getattr(self, '_glow_final', None)
+        if fin is None and self.glow is not None and self.glow.history:
+            self.glow_stop()
+            fin = self._glow_final
+        self._clear_glow_record()
+        if fin is not None:
+            self.cfg.update(glow_G=fin['G'], glow_G_max=fin['G_max'],
+                            glow_saturated=fin['saturated'], glow_time=fin['time'])
+        if self.glow is not None and self.glow.spot is not None:
             self.cfg['beam_point'] = [float(self.glow.spot[0]), float(self.glow.spot[1])]
         self.save()
         return self.cfg['d0_mm'], self.cfg['d0_mm'] - float(self.cfg['params']['bfl_mm'])

@@ -69,6 +69,7 @@ class FocusController:
         self._ask_answer = False
         self._calib_step = 0
         self._scan_xy = []
+        self._scan_range = None
         self._last_plot = 0.0
         self._last_res = None
         self._full_view = None
@@ -447,9 +448,13 @@ class FocusController:
             self.canvas.draw()
 
     def _clear_plot(self):
+        # the canvas comes with a twin axis sharing x; it is not used here and
+        # would pull the x range toward 0, so it is removed from the figure
+        ax2 = getattr(self.canvas, 'axes_2', None)
+        fig = getattr(self.canvas, 'figure', None)
+        if ax2 is not None and fig is not None and ax2 in fig.axes:
+            fig.delaxes(ax2)
         self.canvas.axes.cla()
-        self.canvas.axes_2.cla()
-        self.canvas.axes_2.set_visible(False)
         return self.canvas.axes
 
     def _on_log(self, text, warn):
@@ -563,6 +568,7 @@ class FocusController:
                       'шаттер открыт). Максимизируйте G перископом и линзой.')
         else:
             self._mode = 'preview'
+            self.session.glow_stop()
             exp = self.session.cfg.get('exposure_lit')
             if exp is not None and self.loop_running:
                 self._in_background(lambda: self._call_in_loop(lambda: self.cam.set_exposure(exp)))
@@ -581,8 +587,11 @@ class FocusController:
             except ValueError as exc:
                 m.logWarningText('Фокус по свечению: ' + str(exc))
                 return
-            m.logText('Фокус по свечению зафиксирован: d0 = %.3f мм, поправка к номиналу %+.0f мкм'
-                      % (d0, corr * 1000))
+            text = 'Фокус по свечению зафиксирован: d0 = %.3f мм, поправка к номиналу %+.0f мкм' % (d0, corr * 1000)
+            g = self.session.cfg.get('glow_G')
+            if g is not None:
+                text += '; G = %.0f (макс. %.0f)' % (g, self.session.cfg.get('glow_G_max', g))
+            m.logText(text)
         self._in_background(self._measure_avg, done)
 
     # ------------------------------------------------------------------
@@ -603,6 +612,7 @@ class FocusController:
         if not hasattr(m, 'Motor'):
             m.logWarningText('Подвижка не подключена: прогон в режиме симуляции (без движения)')
         self._scan_xy = []
+        self._scan_range = (min(xs), max(xs))
         self._stop_scan.clear()
         self._scan_xs = xs
         self._block_for_scan(True)
@@ -672,6 +682,12 @@ class FocusController:
         if self._scan_xy:
             x, d = zip(*self._scan_xy)
             ax.plot(x, d, 'o-', ms=3)
+            # x range = measured coordinates (or the planned range of the scan)
+            lo, hi = min(x), max(x)
+            if self._scan_range is not None:
+                lo, hi = min(lo, self._scan_range[0]), max(hi, self._scan_range[1])
+            pad = 0.03 * (hi - lo) if hi > lo else 0.5
+            ax.set_xlim(lo - pad, hi + pad)
         ax.axhline(0, color='gray', lw=0.8)
         ax.set_xlabel('x, мм')
         ax.set_ylabel('δ, мкм')
