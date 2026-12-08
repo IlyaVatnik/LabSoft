@@ -10,7 +10,7 @@ echo Regenerating ui\TM.py from ui\TM.ui...
 python -m PyQt5.uic.pyuic "ui\TM.ui" -o "ui\TM.py"
 if errorlevel 1 goto :error
 
-python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+python -m PyInstaller --noconfirm --clean --onefile --console ^
     --name TaperMaker ^
     --icon "assets\tapermaker.ico" ^
     --add-data "assets\tapermaker.ico;assets" ^

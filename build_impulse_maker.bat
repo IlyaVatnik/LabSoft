@@ -10,7 +10,7 @@ echo Regenerating ui\IM.py from ui\IM.ui...
 python -m PyQt5.uic.pyuic "ui\IM.ui" -o "ui\IM.py"
 if errorlevel 1 goto :error
 
-python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+python -m PyInstaller --noconfirm --clean --onefile --console ^
     --name ImpulseMaker ^
     --icon "assets\impulsemaker.ico" ^
     --add-data "assets\impulsemaker.ico;assets" ^
