@@ -141,3 +141,22 @@ def test_glow_without_fiber():
     img[10, 10] = 255  # hot pixel must not win
     gl = G.glow_metric(img)
     assert gl.ok and abs(gl.x - 152.5) < 1 and abs(gl.y - 101.5) < 1
+
+
+def test_dim_prongs_below_bright_saddle():
+    '''Dim prongs separated by a dark seam from an over-exposed template body
+    (setup of 2026-12-08): both tips are found.'''
+    img = np.full((1024, 1280), 18, np.float32)
+    img[:200] = 235                      # over-exposed template body
+    img[200:240] = 6                     # dark seam (mount edge)
+    for cx in (60, 1220):                # dim prongs hanging below the seam
+        yy, xx = np.mgrid[0:1024, 0:1280]
+        img[(np.abs(xx - cx) < 45) & (yy >= 240) & (yy < 330)] = 110
+        img[((xx - cx) ** 2 + (yy - 330) ** 2) < 45 ** 2] = 110
+    img[900:904, :] = 70                 # fiber, horizontal
+    e = np.array([1.0, 0.0])
+    f = G.FiberLine(c=np.array([640.0, 901.5]), e=e)
+    tips, info = G.find_tips(img, f)
+    assert len(tips) == 2
+    for (x, y), cx in zip(sorted(tips), (60, 1220)):
+        assert abs(x - cx) < 3 and abs(y - 375) < 3

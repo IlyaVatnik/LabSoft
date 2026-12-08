@@ -425,24 +425,30 @@ def find_tips(gray, fiber, params=None):
         return [], dict(info, reason='template not contrasted against background', bg=bg)
     # a low threshold keeps the template connected (printed legs are less
     # bright than the saddle); the tip edge is located at the 50 % level
+    # The threshold is low on purpose: the prongs may be much dimmer than
+    # other parts of the template (e.g. an over-exposed saddle). The tip edge
+    # itself is located later at 50 % of the *local* contrast of each prong.
+    floor = max(20.0, 6 * mad)
     if contrast_up >= contrast_dn:
-        fg = rot > bg + 0.3 * contrast_up
+        fg = rot > bg + max(floor, 0.12 * contrast_up)
         thr = bg + 0.5 * contrast_up
         sign = 1.0
     else:
-        fg = (rot < bg - 0.3 * contrast_dn) & valid
+        fg = (rot < bg - max(floor, 0.12 * contrast_dn)) & valid
         thr = bg - 0.5 * contrast_dn
         sign = -1.0
     fg[fiber_row - 15:] = False                       # ignore the fiber and below
     fg = cv2.morphologyEx(fg.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     n, lab, st, _ = cv2.connectedComponentsWithStats(fg)
-    # the template is a large component reaching far from the fiber (the
-    # saddle at the far side of the frame); fork and dirt stay near the fiber
+    # the template (and its prongs, which may be separated from the rest of
+    # it by a dark seam) lies in the far part of the frame; the fork and dirt
+    # stay near the fiber
     far_row = int(np.argmax(valid.any(1)))            # first row with image data
     reach = fiber_row - far_row
     top_labels = set(i for i in range(1, n)
-                     if st[i, cv2.CC_STAT_TOP] <= fiber_row - 0.75 * reach
-                     and st[i, cv2.CC_STAT_AREA] > 500)
+                     if st[i, cv2.CC_STAT_TOP] <= fiber_row - 0.6 * reach
+                     and st[i, cv2.CC_STAT_TOP] + st[i, cv2.CC_STAT_HEIGHT] <= fiber_row - 0.25 * reach
+                     and st[i, cv2.CC_STAT_AREA] > 60)
     if not top_labels:
         return [], dict(info, reason='no template component far from the fiber', bg=bg)
     tmpl = np.isin(lab, list(top_labels))
@@ -480,10 +486,25 @@ def find_tips(gray, fiber, params=None):
     if len(peaks) < 1:
         return [], dict(info, reason='prongs not found')
     tips_rot = []
+    near_edge = []
+    vcols = np.where(valid.any(0))[0]
     for i in sorted(peaks):
-        tip = _tip_subpixel(rot, front, i, thr, sign)
+        # local level of this prong: its own brightness near the tip
+        r0 = int(front[i])
+        win = rot[max(0, r0 - 60):r0 + 1, max(0, i - 30):i + 31]
+        wm = tmpl[max(0, r0 - 60):r0 + 1, max(0, i - 30):i + 31]
+        local_thr = thr
+        if wm.sum() >= 10:
+            level = float(np.percentile(win[wm], 90 if sign > 0 else 10))
+            local_thr = bg + 0.5 * (level - bg)
+        tip = _tip_subpixel(rot, front, i, local_thr, sign)
         if tip is not None:
             tips_rot.append(tip)
+            # a prong cut by the frame edge gives a biased tip
+            rowv = np.where(valid[int(round(tip[1]))])[0] if 0 <= int(round(tip[1])) < h else vcols
+            if rowv.size and min(tip[0] - rowv[0], rowv[-1] - tip[0]) < 25:
+                near_edge.append(len(tips_rot) - 1)
+    info['near_edge'] = near_edge
     # back to image coordinates
     Minv = cv2.invertAffineTransform(M)
     tips = []
@@ -518,6 +539,8 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
     res.fiber = fiber
     tips, info = find_tips(gray, fiber, p)
     res.tips = tips
+    if info.get('near_edge'):
+        res.warnings.append('prong at the frame edge: move the microscope so both prongs are fully visible')
     if len(tips) == 2:
         t1, t2 = np.array(tips[0]), np.array(tips[1])
         sep = float(np.linalg.norm(t2 - t1))
