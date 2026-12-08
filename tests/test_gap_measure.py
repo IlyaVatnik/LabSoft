@@ -123,3 +123,21 @@ def test_scan_summary():
 def test_overlay_runs(ref):
     img = G.draw_overlay(load('lit_template_dark_bg.jpg'), ref, tol_ok=True)
     assert img.shape == (1024, 1280, 3)
+
+
+def test_glow_far_from_fiber_line(ref):
+    '''The fiber line from a lit frame may be off (camera moved): the spot is
+    still found and G > 0.'''
+    img = load('glow_3.jpg')
+    shifted = np.roll(img, 120, axis=0)
+    gl = G.glow_metric(shifted, ref.fiber, ref_point=ref.cross)
+    assert gl.ok and gl.G > 0
+    assert gl.dist_px > 60
+
+
+def test_glow_without_fiber():
+    img = np.full((200, 300), 4, np.float32)
+    img[100:104, 150:156] = 250
+    img[10, 10] = 255  # hot pixel must not win
+    gl = G.glow_metric(img)
+    assert gl.ok and abs(gl.x - 152.5) < 1 and abs(gl.y - 101.5) < 1

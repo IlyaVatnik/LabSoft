@@ -72,6 +72,7 @@ class FocusController:
         self._last_plot = 0.0
         self._last_res = None
         self._full_view = None
+        self._last_frame = None
         self._blocked = []
 
         self.sig.frame.connect(self._on_frame)
@@ -82,6 +83,7 @@ class FocusController:
         self.sig.ask.connect(self._on_ask)
         self.sig.done.connect(lambda fn: fn())
 
+        self._install_layout()
         self._load_widgets()
         self._connect()
         self._set_camera_widgets(False)
@@ -91,6 +93,55 @@ class FocusController:
 
     # ------------------------------------------------------------------
     # widgets
+
+    def _install_layout(self):
+        '''The tab is drawn with fixed geometry in IM.ui; put it into layouts
+        so that the picture and the texts grow with the window.'''
+        m = self.m
+        need = ('focusTab', 'focusCameraBox', 'focusCameraLayoutWidget', 'focusParamsBox',
+                'focusParamsLayoutWidget', 'focusControlBox', 'focusControlLayoutWidget', 'focusViewTabs',
+                'focusPreviewPage', 'focusPreviewView', 'focusPlotPage', 'focusPlotView')
+        if not all(hasattr(m, n) for n in need):
+            return
+        for box, inner in ((m.focusCameraBox, m.focusCameraLayoutWidget),
+                           (m.focusParamsBox, m.focusParamsLayoutWidget),
+                           (m.focusControlBox, m.focusControlLayoutWidget)):
+            lay = QtWidgets.QVBoxLayout(box)
+            lay.setContentsMargins(6, 4, 6, 6)
+            lay.addWidget(inner)
+        for page, view in ((m.focusPreviewPage, m.focusPreviewView), (m.focusPlotPage, m.focusPlotView)):
+            lay = QtWidgets.QVBoxLayout(page)
+            lay.setContentsMargins(2, 2, 2, 2)
+            lay.addWidget(view)
+        # the picture must not dictate the size of the window
+        m.focusPreviewView.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
+        m.focusPreviewView.setMinimumSize(160, 128)
+
+        left = QtWidgets.QVBoxLayout()
+        for box in (m.focusCameraBox, m.focusParamsBox, m.focusControlBox):
+            box.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)
+            left.addWidget(box)
+        left.addStretch(1)
+        leftw = QtWidgets.QWidget(m.focusTab)
+        leftw.setLayout(left)
+        leftw.setMinimumWidth(225)
+        leftw.setMaximumWidth(330)
+
+        right = QtWidgets.QVBoxLayout()
+        right.addWidget(m.focusViewTabs, 1)
+        for name in ('focusDeltaLabel', 'focusAbsLabel', 'focusScaleLabel', 'focusGlowLabel',
+                     'focusVerdictLabel'):
+            lab = getattr(m, name)
+            lab.setWordWrap(True)
+            lab.setMinimumHeight(0)
+            lab.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+            lab.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            right.addWidget(lab)
+
+        top = QtWidgets.QHBoxLayout(m.focusTab)
+        top.setContentsMargins(4, 4, 4, 4)
+        top.addWidget(leftw, 2)
+        top.addLayout(right, 3)
 
     def _load_widgets(self):
         c, p, m = self.session.cfg, self.session.cfg['params'], self.m
@@ -118,6 +169,7 @@ class FocusController:
         m.fixGlowFocusButton.clicked.connect(self.fix_glow_focus)
         m.focusSaveButton.clicked.connect(self.save_scan)
         m.focusFullFrameButton.clicked.connect(self.show_full_frame)
+        m.focusSnapshotButton.clicked.connect(self.save_snapshot)
         for box, setter in (
                 (m.camIndexBox, lambda v: self._set_cfg('camera_index', int(v))),
                 (m.fiberDiamBox, lambda v: self._set_param('fiber_d_um', float(v))),
@@ -285,12 +337,13 @@ class FocusController:
     # display
 
     def _on_frame(self, img, res, delta, glow):
+        self._last_frame = img
         tol_ok = None if not np.isfinite(delta) else abs(delta) <= self.session.tol_mm
         g = glow[1] if glow else None
         over = GM.draw_overlay(img, res, g, tol_ok)
         self._show(self.m.focusPreviewView, over)
         if self._full_view is not None and self._full_view.isVisible():
-            self._show(self._full_view, over, fit=False)
+            self._show(self._full_view, over)
         if res is not None:
             self._last_res = res
             self._update_labels(res, delta)
@@ -309,10 +362,31 @@ class FocusController:
             pix = pix.scaled(label.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
         label.setPixmap(pix)
 
+    def save_snapshot(self):
+        '''Save the current camera frame (without overlay) to saves/microscope.'''
+        img = self._last_frame
+        if img is None:
+            self.m.logWarningText('Снимок: нет кадра (камера не подключена?)')
+            return
+        folder = os.path.join('saves', 'microscope')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, time.strftime('frame_%Y%m%d_%H%M%S.png'))
+        a = np.clip(img, 0, 255).astype(np.uint8)
+        if not GM.cv2.imwrite(path, a):
+            self.m.logWarningText('Снимок не сохранён: ' + path)
+            return
+        self.m.logText('Снимок сохранён: ' + os.path.abspath(path))
+
     def show_full_frame(self):
         if self._full_view is None:
-            self._full_view = QtWidgets.QLabel()
-            self._full_view.setWindowTitle('Фокус: полный кадр')
+            v = QtWidgets.QLabel()
+            v.setWindowTitle('Фокус: полный кадр')
+            v.setAlignment(QtCore.Qt.AlignCenter)
+            v.setStyleSheet('background-color: black;')
+            v.setMinimumSize(160, 128)
+            v.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
+            v.resize(960, 790)
+            self._full_view = v
         self._full_view.show()
         self._full_view.raise_()
 
@@ -352,7 +426,9 @@ class FocusController:
         self.m.focusScaleLabel.setText(text)
 
     def _update_glow(self, st, gl):
-        txt = 'G = %.0f  (%.0f %% от макс. %.0f)' % (st.G, st.percent, st.G_max)
+        txt = 'G = %.0f  (%.0f %% от макс. %.0f), пик %.0f' % (st.G, st.percent, st.G_max, gl.peak)
+        if not gl.ok:
+            txt += ' — пятна нет'
         if np.isfinite(st.s_mm):
             txt += ', пятно %+.2f мм от оси линзы' % st.s_mm
         if st.saturated:
@@ -465,12 +541,9 @@ class FocusController:
     def toggle_glow(self, on):
         m = self.m
         if on:
-            if self.session.last is None:
-                m.logWarningText('Свечение: сначала нужен кадр с подсветкой, где найдены волокно и выступы')
-                m.focusGlowButton.blockSignals(True)
-                m.focusGlowButton.setChecked(False)
-                m.focusGlowButton.blockSignals(False)
-                return
+            if self.session.last is None or not self.session.last.ok:
+                m.logText('Свечение: нет измерения с подсветкой — G считается, '
+                          'но положение пятна относительно оси линзы не будет известно')
             if m.focusAlignButton.isChecked():
                 m.focusAlignButton.setChecked(False)
             test = self.session.cfg.get('test_pos_mm')

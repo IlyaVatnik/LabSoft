@@ -98,6 +98,10 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.focus = FocusController(self, self.focusCanvas,
                                      config_path='focus_config.json')
 
+        # resizable window: the tabs and the log grow, the left column stays
+        self._baseGeometry = {w: w.geometry() for w in (self.tabWidget, self.LogBox, self.LogField)}
+        self.resize(1100, 780)
+
         # define interpolation scipy objects for calibration R_eff<->N_shots
         self.N_to_dR = None
         self.dR_to_N = None
@@ -858,6 +862,23 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.laserButton.setEnabled(True)
         if message:
             (self.logWarningText if error else self.logText)(message)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, '_baseGeometry'):
+            return
+        # geometry in IM.ui is drawn for the 800x600 window
+        dw = max(0, self.width() - 800)
+        dh = max(0, self.height() - 600)
+        dh_log = dh // 4
+        dh_tab = dh - dh_log
+        g = self._baseGeometry
+        t = g[self.tabWidget]
+        self.tabWidget.setGeometry(t.x(), t.y(), t.width() + dw, t.height() + dh_tab)
+        b = g[self.LogBox]
+        self.LogBox.setGeometry(b.x(), b.y() + dh_tab, b.width() + dw, b.height() + dh_log)
+        f = g[self.LogField]
+        self.LogField.setGeometry(f.x(), f.y(), f.width() + dw, f.height() + dh_log)
 
     def closeEvent(self, event):
         try:

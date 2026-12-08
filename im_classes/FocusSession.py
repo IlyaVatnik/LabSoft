@@ -286,15 +286,18 @@ class FocusSession:
     # -- glow ------------------------------------------------------------
 
     def glow_start(self):
-        if self.last is None:
-            raise ValueError('сначала нужно измерение с подсветкой: ось волокна не известна')
+        '''Start the glow mode. A lit measurement is not required: without it
+        G is still measured, only the spot position relative to the lens axis
+        is unknown.'''
         self.glow = GlowState()
         self._glow_t0 = time.time()
 
     def glow_update(self, gray, window_s=0.5):
-        '''Process one dark frame; returns GlowState.'''
+        '''Process one dark frame; returns (GlowState, GlowResult).'''
         ref = self.last
-        gl = GM.glow_metric(gray, ref.fiber, ref_point=ref.cross)
+        fiber = ref.fiber if ref is not None else None
+        cross = ref.cross if ref is not None and ref.ok else None
+        gl = GM.glow_metric(gray, fiber, ref_point=cross)
         now = time.time()
         st = self.glow
         st.history.append((now - (self._glow_t0 or now), gl.G if gl.ok else 0.0))
@@ -305,7 +308,7 @@ class FocusSession:
         st.saturated = gl.saturated
         if gl.ok:
             st.spot = (gl.x, gl.y)
-            st.s_mm = gl.s_px * ref.k_mm_per_px
+            st.s_mm = gl.s_px * ref.k_mm_per_px if cross is not None else float('nan')
         if len(st.history) > 5000:
             st.history = st.history[-5000:]
         return st, gl

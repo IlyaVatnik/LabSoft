@@ -16,12 +16,6 @@
     <height>600</height>
    </size>
   </property>
-  <property name="maximumSize">
-   <size>
-    <width>800</width>
-    <height>600</height>
-   </size>
-  </property>
   <property name="acceptDrops">
    <bool>false</bool>
   </property>
@@ -1419,10 +1413,20 @@ p, li { white-space: pre-wrap; }
         <item row="4" column="0">
          <widget class="QPushButton" name="focusFullFrameButton">
           <property name="toolTip">
-           <string>Отдельное окно с кадром в полном размере</string>
+           <string>Отдельное окно с кадром (размер окна можно менять)</string>
           </property>
           <property name="text">
            <string>Полный кадр</string>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="1">
+         <widget class="QPushButton" name="focusSnapshotButton">
+          <property name="toolTip">
+           <string>Сохранить текущий кадр без разметки в saves/microscope</string>
+          </property>
+          <property name="text">
+           <string>Снимок</string>
           </property>
          </widget>
         </item>

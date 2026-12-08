@@ -21,7 +21,7 @@ Geometry (see the ТЗ, sections «Фокусное расстояние и це
 Main entry points
 -----------------
 ``measure(gray, params, hint=None)``  -> ``MeasureResult``
-``glow_metric(gray, fiber, ...)``     -> ``GlowResult``
+``glow_metric(gray, fiber=None, ...)``     -> ``GlowResult``
 ``scan_summary(xs, deltas, tol_mm)``  -> dict
 ``draw_overlay(frame, result)``       -> BGR image for preview
 '''
@@ -105,6 +105,7 @@ class GlowResult:
     x: float = float('nan')
     y: float = float('nan')
     s_px: float = float('nan')  # position along the fiber relative to the reference point, px
+    dist_px: float = float('nan')  # distance of the spot from the fiber line, px
     saturated: bool = False
 
 
@@ -591,41 +592,54 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
 # --------------------------------------------------------------------------
 # glow
 
-def glow_metric(gray, fiber, ref_point=None, band_px=15, win=15, sat_level=250):
+def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=250, min_contrast=15):
     '''Brightness of the glowing spot on the fiber (lighting off, laser on).
 
-    The spot is searched in a band of +-band_px around the fiber line. G is
-    the sum of (I - background) over a win x win window around the brightest
-    pixel. s_px is the spot position along the fiber relative to *ref_point*
-    (e.g. the lens-axis crossing point).
+    The brightest spot is searched in the whole frame (lightly smoothed, so a
+    single hot pixel does not win). The fiber line, if known, is used only
+    as a preference: a spot within +-band_px of it is taken if it is bright
+    enough, otherwise the global maximum is used (the line from a lit frame
+    may be off, or the camera may have moved). G is the sum of
+    (I - background) over a win x win window around the spot; s_px is the
+    spot position along the fiber relative to *ref_point*.
     '''
     gray = to_gray(gray)
     h, w = gray.shape
-    yy, xx = np.mgrid[0:h, 0:w]
-    dist = np.abs((xx - fiber.c[0]) * fiber.normal[0] + (yy - fiber.c[1]) * fiber.normal[1])
-    band = dist <= band_px
     out = GlowResult()
-    if not band.any():
+    if h < 3 or w < 3:
         return out
-    bg = float(np.median(gray[band]))
-    masked = np.where(band, gray, -1)
-    iy, ix = np.unravel_index(int(np.argmax(masked)), masked.shape)
+    bg = float(np.median(gray))
+    sm = cv2.GaussianBlur(gray, (0, 0), 1.5) if cv2 is not None else gray
+    iy, ix = np.unravel_index(int(np.argmax(sm)), sm.shape)
+    if fiber is not None:
+        yy, xx = np.mgrid[0:h, 0:w]
+        dist = np.abs((xx - fiber.c[0]) * fiber.normal[0] + (yy - fiber.c[1]) * fiber.normal[1])
+        band = dist <= band_px
+        if band.any():
+            by, bx = np.unravel_index(int(np.argmax(np.where(band, sm, -1))), sm.shape)
+            # keep the band maximum if it is comparable to the global one
+            if sm[by, bx] - bg >= 0.5 * (sm[iy, ix] - bg):
+                iy, ix = by, bx
     r = win // 2
-    sub = gray[max(0, iy - r):iy + r + 1, max(0, ix - r):ix + r + 1]
-    out.G = float(np.clip(sub - bg, 0, None).sum())
-    out.peak = float(gray[iy, ix])
-    # intensity-weighted centroid for a stable position
+    y0, x0 = max(0, iy - r), max(0, ix - r)
+    sub = gray[y0:iy + r + 1, x0:ix + r + 1]
     wts = np.clip(sub - bg, 0, None)
+    out.G = float(wts.sum())
+    out.peak = float(sub.max())
     if wts.sum() > 0:
-        gy, gx = np.mgrid[max(0, iy - r):iy + r + 1, max(0, ix - r):ix + r + 1]
+        gy, gx = np.mgrid[y0:y0 + sub.shape[0], x0:x0 + sub.shape[1]]
         out.x = float((gx * wts).sum() / wts.sum())
         out.y = float((gy * wts).sum() / wts.sum())
     else:
         out.x, out.y = float(ix), float(iy)
-    if ref_point is not None:
+    if fiber is not None and ref_point is not None:
         out.s_px = float(np.dot(np.array([out.x, out.y]) - np.asarray(ref_point, float), fiber.e))
+    if fiber is not None:
+        out.dist_px = float(abs((out.x - fiber.c[0]) * fiber.normal[0] + (out.y - fiber.c[1]) * fiber.normal[1]))
     out.saturated = out.peak >= sat_level
-    out.ok = out.peak - bg > 20
+    out.ok = out.peak - bg >= min_contrast
+    if not out.ok:
+        out.G = 0.0
     return out
 
 
