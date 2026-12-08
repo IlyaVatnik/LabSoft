@@ -7,6 +7,13 @@ import os
 from libs import SynradLaser, SC10Shutter
 import serial.tools.list_ports
 
+
+def resource_path(relative):
+    """Resolve a bundled resource both in dev and in a PyInstaller onefile."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(base, relative)
+
+
 class Worker(QtCore.QRunnable):
 
     def __init__(self, fn, *args, **kwargs):

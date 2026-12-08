@@ -9,8 +9,11 @@ State University.
 (in *italics*) to install missing modules:
 	* *conda install -c anaconda pyserial* - Module for work with serial conections  
 	* *pip install thorlabs-apt* - Thorlabs controller module
-	* *pip install instrumentkit* - Shutter controller module. 
-	As I remember, it should be changed a little to work.
+	* *pip install instrumentkit xdrlib3* - Shutter controller module. 
+	On Python 3.13 the stdlib `xdrlib` was removed; the `xdrlib3` backport together with
+	`xdrlib.py` in the project root restores it for `instrumentkit`/`vxi11`.
+	Before building with PyInstaller run `pip uninstall enum34` — the obsolete `enum34`
+	backport that old `instrumentkit` pulls in aborts the build.
 	* *pip install opencv-python-headless* - Capture frames from the USB microscope (focus/gap module).
 4. Run Spyder and open a program you want to use. Start it.
 

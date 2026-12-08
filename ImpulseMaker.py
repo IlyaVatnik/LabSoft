@@ -10,7 +10,7 @@ import json
 
 from im_classes.CustomTable import CustomTable
 from im_classes.FocusController import FocusController
-from common.Common import Worker, CommonClass
+from common.Common import Worker, CommonClass, resource_path
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT as NavigationToolbar
 import matplotlib.pyplot as plt
@@ -18,7 +18,7 @@ import matplotlib.pyplot as plt
 from ui import IM as ui
 from PyQt5.QtWidgets import QFileDialog
 from PyQt5.QtWidgets import QTableWidgetItem
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtWidgets, QtGui
 
 DEBUG = False
 
@@ -58,6 +58,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         ui.Ui_MainWindow.__init__(self)
         self.setupUi(self)
         self.setWindowTitle("ImpulseMaker V. "+_version_+', date  ' + _date_)
+        self.setWindowIcon(QtGui.QIcon(resource_path('assets/impulsemaker.ico')))
         self.isNotStarted = threading.Event()
         self.isNotStarted.set()
         self.laserIsOn = False
@@ -751,7 +752,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 conversionFile['laser_power'], conversionFile['open_time']))
             plt.plot(dRtable[:, 0], dRtable[:, 1], 'o')
             plt.xlabel('$N_{shots}$')
-            plt.ylabel('$\Delta R_{eff}$, nm')
+            plt.ylabel(r'$\Delta R_{eff}$, nm')
             self.logText("Calibration successfully set")
             self.N_to_dR = interp1d(
                 dRtable[:, 0], dRtable[:, 1], fill_value='extrapolate')

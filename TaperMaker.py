@@ -1,4 +1,4 @@
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtWidgets, QtGui
 import sys
 import numpy as np
 import threading
@@ -7,7 +7,7 @@ from ui import TM as ui
 import json
 import math
 import time
-from common.Common import Worker, CommonClass
+from common.Common import Worker, CommonClass, resource_path
 
 
 _version_='2.17'
@@ -19,6 +19,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         ui.Ui_MainWindow.__init__(self)
         self.setupUi(self)
         self.setWindowTitle("TaperMaker V. "+_version_+', date  ' + _date_)
+        self.setWindowIcon(QtGui.QIcon(resource_path('assets/tapermaker.ico')))
         
         self.isNotStarted = threading.Event()
         self.isNotStarted.set()

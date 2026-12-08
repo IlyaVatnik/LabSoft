@@ -497,9 +497,15 @@
           </widget>
          </item>
          <item>
-          <widget class="QPushButton" name="startAnnealButton">
+          <widget class="QPushButton" name="laserButton">
+           <property name="toolTip">
+            <string>Включить/выключить лазер (мощность — Laser power)</string>
+           </property>
            <property name="text">
-            <string>Start</string>
+            <string>Laser ON</string>
+           </property>
+           <property name="checkable">
+            <bool>true</bool>
            </property>
           </widget>
          </item>
@@ -517,11 +523,18 @@
         </layout>
        </item>
        <item>
-        <layout class="QVBoxLayout" name="verticalLayout_2">
+        <layout class="QHBoxLayout" name="verticalLayout_2">
          <item>
           <widget class="QSpinBox" name="Anneal_number">
            <property name="value">
             <number>1</number>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="startAnnealButton">
+           <property name="text">
+            <string>Start</string>
            </property>
           </widget>
          </item>
@@ -1015,19 +1028,6 @@ p, li { white-space: pre-wrap; }
          <widget class="QLabel" name="focusCamLabel">
           <property name="text">
            <string>Камера №</string>
-          </property>
-         </widget>
-        </item>
-        <item>
-         <widget class="QPushButton" name="laserButton">
-          <property name="toolTip">
-           <string>Включить/выключить лазер (мощность — Laser power)</string>
-          </property>
-          <property name="text">
-           <string>Laser ON</string>
-          </property>
-          <property name="checkable">
-           <bool>true</bool>
           </property>
          </widget>
         </item>
