@@ -1,0 +1,330 @@
+'''State and logic of the "Фокус" tab without Qt (testable without hardware).
+
+FocusSession keeps the configuration, the reference geometry and the focus
+reference d0, and implements:
+
+* measurement of one (averaged) frame with tracking hints;
+* fixing the focus (d0) by geometry or after the glow procedure;
+* calibration of the scale by a 5 mm lens shift;
+* the scan along the fiber with a summary;
+* glow tracking (lighting off, laser on);
+* the check before shots during burning.
+
+Hardware is passed in as callables, so tests use fakes:
+``grab()`` -> gray frame, ``move_to(x)`` -> None.
+'''
+
+import csv
+import json
+import math
+import os
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from im_classes import GapMeasure as GM
+
+
+DEFAULT_CONFIG = dict(
+    camera_index=0,
+    exposure_lit=None,       # driver units; None = driver default
+    exposure_glow=None,
+    n_avg=5,
+    settle_s=0.5,
+    tol_um=50.0,
+    step_mm=0.5,
+    test_pos_mm=None,        # stage coordinate of the glow "test point"
+    stop_on_out_of_tol=False,
+    template_jump_um=30.0,
+    d0_mm=None,              # focus reference; None -> bfl_mm
+    beam_point=None,         # (x, y) where the beam hits the fiber (from glow)
+    k_lens_shift=None,       # mm/px from the 5 mm lens shift calibration
+    lens_shift_mm=5.0,
+    params=dict(GM.DEFAULT_PARAMS),
+)
+
+
+def load_config(path):
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if path and os.path.exists(path):
+        with open(path, 'r', encoding='utf-8') as f:
+            user = json.load(f)
+        params = dict(cfg['params'], **user.pop('params', {}))
+        cfg.update(user)
+        cfg['params'] = params
+    return cfg
+
+
+def save_config(cfg, path):
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+@dataclass
+class ScanPoint:
+    x: float
+    ok: bool
+    d_mm: float = float('nan')
+    delta_mm: float = float('nan')
+    resid_px: float = float('nan')
+    n_valid: int = 0
+    t: float = 0.0
+    note: str = ''
+
+
+@dataclass
+class GlowState:
+    G: float = 0.0
+    G_max: float = 0.0
+    percent: float = 0.0
+    s_mm: float = float('nan')
+    saturated: bool = False
+    spot: tuple = None
+    history: list = field(default_factory=list)   # (t, G)
+
+
+class FocusSession:
+    def __init__(self, config=None, config_path=None):
+        self.config_path = config_path
+        self.cfg = config if config is not None else load_config(config_path)
+        self.last = None             # last good MeasureResult
+        self.last_frame = None
+        self.axis_hint = None        # (mid, axis) from a two-prong frame
+        self.scan_points = []
+        self.scan_frames = {}        # x -> frame of the worst points (kept small)
+        self.summary = None
+        self.glow = GlowState()
+        self._glow_t0 = None
+        self._calib_ref = None
+
+    # -- parameters ------------------------------------------------------
+
+    @property
+    def params(self):
+        p = dict(self.cfg['params'])
+        if p.get('scale_source') == 'lens_shift':
+            if self.cfg.get('k_lens_shift'):
+                p['scale_source'] = 'manual'
+                p['manual_scale_mm_per_px'] = self.cfg['k_lens_shift']
+            else:
+                p['scale_source'] = 'tips'
+        return p
+
+    @property
+    def d0(self):
+        d0 = self.cfg.get('d0_mm')
+        return float(d0) if d0 is not None else float(self.cfg['params']['bfl_mm'])
+
+    @property
+    def tol_mm(self):
+        return float(self.cfg['tol_um']) / 1000.0
+
+    def save(self):
+        if self.config_path:
+            save_config(self.cfg, self.config_path)
+
+    # -- measurement -----------------------------------------------------
+
+    def measure(self, gray, use_beam_point=True):
+        '''Measure one frame; returns (result, delta_mm).'''
+        hint = self.last.fiber if self.last is not None else None
+        bp = self.cfg.get('beam_point') if use_beam_point else None
+        res = GM.measure(gray, self.params, hint=hint, beam_point=bp, axis_hint=self.axis_hint)
+        self.last_frame = gray
+        if res.ok:
+            self.last = res
+            if len(res.tips) == 2:
+                self.axis_hint = (res.mid.copy(), res.axis.copy())
+            return res, res.d_mm - self.d0
+        return res, float('nan')
+
+    def measure_avg(self, grab, n=None):
+        '''Measure an averaged frame: grab(n) must return a float gray image.'''
+        n = int(n or self.cfg['n_avg'])
+        return self.measure(grab(n))
+
+    def fix_focus(self, res=None):
+        res = res or self.last
+        if res is None or not res.ok:
+            raise ValueError('нет достоверного измерения')
+        self.cfg['d0_mm'] = float(res.d_mm)
+        self.save()
+        return self.cfg['d0_mm']
+
+    def reset_focus(self):
+        self.cfg['d0_mm'] = None
+        self.save()
+
+    # -- scale calibration by a known lens shift -------------------------
+
+    def lens_calib_start(self, res=None):
+        res = res or self.last
+        if res is None or not res.ok or len(res.tips) != 2:
+            raise ValueError('нужен кадр с обоими выступами')
+        self._calib_ref = res
+        return res.mid.copy()
+
+    def lens_calib_finish(self, res=None, shift_mm=None):
+        res = res or self.last
+        ref = self._calib_ref
+        if ref is None:
+            raise ValueError('калибровка не начата')
+        if res is None or not res.ok or len(res.tips) != 2:
+            raise ValueError('нужен кадр с обоими выступами')
+        shift_mm = float(shift_mm or self.cfg['lens_shift_mm'])
+        dv = res.mid - ref.mid
+        px = float(np.linalg.norm(dv))
+        if px < 5:
+            raise ValueError('выступы почти не сдвинулись (%.1f px)' % px)
+        k = shift_mm / px
+        # angle between the actual motion and the lens axis from the template
+        ang = math.atan2(dv[0] * ref.axis[1] - dv[1] * ref.axis[0], abs(np.dot(dv, ref.axis)))
+        self.cfg['k_lens_shift'] = k
+        self.cfg['params']['scale_source'] = 'lens_shift'
+        self._calib_ref = None
+        self.save()
+        return dict(k_mm_per_px=k, px=px, angle_mrad=ang * 1000.0,
+                    k_tips=ref.k_tips, ratio=k / ref.k_tips if np.isfinite(ref.k_tips) else float('nan'))
+
+    # -- scan --------------------------------------------------------------
+
+    def scan_positions(self, start, stop, step=None):
+        step = abs(float(step or self.cfg['step_mm']))
+        lo, hi = sorted((float(start), float(stop)))
+        if step <= 0 or hi - lo < 1e-9:
+            return [lo]
+        n = int(math.floor((hi - lo) / step + 1e-9))
+        xs = [lo + i * step for i in range(n + 1)]
+        if hi - xs[-1] > 1e-6:
+            xs.append(hi)
+        return xs
+
+    def run_scan(self, xs, move_to, grab, stop_event=None, on_point=None, sleep=time.sleep,
+                 log=None):
+        '''Move through xs, measure each point. Returns the summary dict.'''
+        self.scan_points = []
+        self.scan_frames = {}
+        ref_mid = None
+        tol = self.tol_mm
+        for x in xs:
+            if stop_event is not None and stop_event.is_set():
+                if log:
+                    log('Прогон остановлен оператором', True)
+                break
+            move_to(x)
+            sleep(float(self.cfg['settle_s']))
+            gray = grab(int(self.cfg['n_avg']))
+            res, delta = self.measure(gray)
+            pt = ScanPoint(x=x, ok=res.ok, t=time.time())
+            if not res.ok:
+                # one retry
+                gray = grab(int(self.cfg['n_avg']))
+                res, delta = self.measure(gray)
+                pt.ok = res.ok
+            if res.ok:
+                pt.d_mm, pt.delta_mm = res.d_mm, delta
+                pt.resid_px, pt.n_valid = res.fiber.resid_px, res.fiber.n_valid
+                if ref_mid is None:
+                    ref_mid = res.mid.copy()
+                else:
+                    jump = abs(np.dot(res.mid - ref_mid, res.axis)) * res.k_mm_per_px * 1000.0
+                    if jump > self.cfg['template_jump_um']:
+                        pt.note = 'шаблон сдвинулся на %.0f мкм' % jump
+                        if log:
+                            log('Шаблон сдвинулся на %.0f мкм в точке %.3f мм: зафиксируйте фокус заново'
+                                % (jump, x), True)
+                self._keep_worst(x, gray, abs(delta))
+            else:
+                pt.note = 'недостоверно: ' + res.reason
+            self.scan_points.append(pt)
+            if on_point:
+                on_point(pt)
+            if res.ok and abs(delta) > tol and self.cfg['stop_on_out_of_tol']:
+                if log:
+                    log('Вне допуска в точке %.3f мм, прогон остановлен' % x, True)
+                break
+        good = [p for p in self.scan_points if p.ok]
+        self.summary = GM.scan_summary([p.x for p in good], [p.delta_mm for p in good], tol)
+        self.summary['n_total'] = len(self.scan_points)
+        return self.summary
+
+    def _keep_worst(self, x, gray, err, keep=1):
+        self.scan_frames[x] = (err, gray)
+        if len(self.scan_frames) > keep:
+            worst = sorted(self.scan_frames.items(), key=lambda kv: -kv[1][0])[:keep]
+            self.scan_frames = dict(worst)
+
+    def save_scan(self, folder, stamp=None):
+        '''Write the scan CSV and the frame of the worst point; returns paths.'''
+        stamp = stamp or time.strftime('%Y%m%d_%H%M%S')
+        os.makedirs(folder, exist_ok=True)
+        csv_path = os.path.join(folder, 'focus_scan_%s.csv' % stamp)
+        with open(csv_path, 'w', newline='', encoding='utf-8') as f:
+            w = csv.writer(f, delimiter=';')
+            w.writerow(['x_mm', 'd_mm', 'delta_um', 'resid_px', 'n_valid', 'time', 'note'])
+            for p in self.scan_points:
+                w.writerow(['%.4f' % p.x, '%.4f' % p.d_mm, '%.1f' % (p.delta_mm * 1000),
+                            '%.3f' % p.resid_px, p.n_valid,
+                            time.strftime('%H:%M:%S', time.localtime(p.t)), p.note])
+            if self.summary:
+                w.writerow([])
+                for k, v in self.summary.items():
+                    w.writerow([k, v])
+                w.writerow(['d0_mm', self.d0])
+        paths = [csv_path]
+        if self.scan_frames:
+            import cv2
+            x, (err, gray) = next(iter(self.scan_frames.items()))
+            res = GM.measure(gray, self.params, beam_point=self.cfg.get('beam_point'))
+            img = GM.draw_overlay(gray, res, tol_ok=err <= self.tol_mm)
+            png = os.path.join(folder, 'focus_scan_%s_worst_x%.3f.png' % (stamp, x))
+            cv2.imwrite(png, img)
+            paths.append(png)
+        return paths
+
+    # -- glow ------------------------------------------------------------
+
+    def glow_start(self):
+        if self.last is None:
+            raise ValueError('сначала нужно измерение с подсветкой: ось волокна не известна')
+        self.glow = GlowState()
+        self._glow_t0 = time.time()
+
+    def glow_update(self, gray, window_s=0.5):
+        '''Process one dark frame; returns GlowState.'''
+        ref = self.last
+        gl = GM.glow_metric(gray, ref.fiber, ref_point=ref.cross)
+        now = time.time()
+        st = self.glow
+        st.history.append((now - (self._glow_t0 or now), gl.G if gl.ok else 0.0))
+        recent = [g for t, g in st.history if t >= st.history[-1][0] - window_s]
+        st.G = float(np.mean(recent)) if recent else 0.0
+        st.G_max = max(st.G_max, st.G)
+        st.percent = 100.0 * st.G / st.G_max if st.G_max > 0 else 0.0
+        st.saturated = gl.saturated
+        if gl.ok:
+            st.spot = (gl.x, gl.y)
+            st.s_mm = gl.s_px * ref.k_mm_per_px
+        if len(st.history) > 5000:
+            st.history = st.history[-5000:]
+        return st, gl
+
+    def glow_fix(self, res):
+        '''After the lighting is back: d0 = current d, beam point = glow spot.'''
+        if res is None or not res.ok:
+            raise ValueError('нет достоверного измерения с подсветкой')
+        self.cfg['d0_mm'] = float(res.d_mm)
+        if self.glow.spot is not None:
+            self.cfg['beam_point'] = [float(self.glow.spot[0]), float(self.glow.spot[1])]
+        self.save()
+        return self.cfg['d0_mm'], self.cfg['d0_mm'] - float(self.cfg['params']['bfl_mm'])
+
+    # -- check before shots -------------------------------------------------
+
+    def check(self, res, delta):
+        '''Return (ok, text) for the check during burning.'''
+        if res is None or not res.ok:
+            return False, 'фокус не измерен: ' + (res.reason if res is not None else 'нет кадра')
+        ok = abs(delta) <= self.tol_mm
+        return ok, 'δ = %+.0f мкм' % (delta * 1000)

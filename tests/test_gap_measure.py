@@ -1,0 +1,125 @@
+'''Tests for im_classes/GapMeasure.py on frames from the setup (08.12.2026).
+
+Run from the repository root:  python -m pytest tests
+'''
+import os
+import sys
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip('cv2')
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from im_classes import GapMeasure as G  # noqa: E402
+
+DATA = os.path.join(ROOT, 'tests', 'data')
+
+
+def load(name):
+    img = cv2.imread(os.path.join(DATA, name))
+    assert img is not None, name
+    return img
+
+
+def shifted(gray, dx, dy):
+    M = np.float32([[1, 0, dx], [0, 1, dy]])
+    return cv2.warpAffine(gray, M, (gray.shape[1], gray.shape[0]),
+                          flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+
+
+@pytest.fixture(scope='module')
+def lit():
+    return G.to_gray(load('lit_template_dark_bg.jpg'))
+
+
+@pytest.fixture(scope='module')
+def ref(lit):
+    r = G.measure(lit)
+    assert r.ok, r.reason
+    return r
+
+
+def test_geometry_found(ref):
+    # two prong tips near the frame edges, fiber at the bottom
+    (x1, y1), (x2, y2) = ref.tips
+    assert x1 < 100 and 300 < y1 < 400
+    assert x2 > 1150 and 200 < y2 < 300
+    assert abs(ref.fiber.angle_deg() - (-7.8)) < 0.5
+    assert ref.fiber.resid_px < 0.5
+    # scale from the 33 mm prong separation: ~28 um/px
+    assert 0.026 < ref.k_mm_per_px < 0.030
+    # lens axis hits the fiber near (670, 894)
+    assert np.hypot(*(ref.cross - np.array([670, 894]))) < 5
+    # focal distance close to the 22.1 mm back focal length (template drops add ~0.7 mm)
+    assert 20.5 < ref.d_mm < 22.5
+
+
+@pytest.mark.parametrize('dx,dy', [(0, 0.25), (0, 0.5), (0.37, 0.61), (1.3, -0.8), (3, 2)])
+def test_translation_invariance(lit, ref, dx, dy):
+    r = G.measure(shifted(lit, dx, dy))
+    assert r.ok
+    assert abs(r.d_mm - ref.d_mm) < 0.012  # 12 um, tolerance is 50 um
+
+
+def test_noise_repeatability(lit):
+    rng = np.random.default_rng(1)
+    ds = [G.measure(lit + rng.normal(0, 3, lit.shape).astype(np.float32)).d_mm for _ in range(8)]
+    assert np.std(ds) < 0.006   # < 6 um
+
+
+@pytest.mark.parametrize('px', [1.0, 2.0, 5.0])
+def test_lens_move_is_seen(lit, ref, px):
+    '''Move only the template (upper part of the frame) away from the fiber.'''
+    g = lit.copy()
+    g[:500] = shifted(lit, 0, -px)[:500]
+    r = G.measure(g)
+    expected = px * abs(ref.axis[1]) * ref.k_mm_per_px
+    assert abs((r.d_mm - ref.d_mm) - expected) < 0.2 * expected + 0.005
+
+
+def test_tracking_with_hint(lit, ref):
+    r = G.measure(shifted(lit, 0.5, 0.5), hint=ref.fiber)
+    assert r.ok and abs(r.d_mm - ref.d_mm) < 0.012
+
+
+def test_no_template_on_pink_background():
+    r = G.measure(load('lit_template_pink_bg.jpg'))
+    assert not r.ok
+    assert r.fiber is not None           # the fiber is still found
+    assert 'prong' in r.reason
+
+
+@pytest.mark.parametrize('name', ['glow_1.jpg', 'glow_2.jpg', 'glow_3.jpg'])
+def test_glow_spot_at_lens_axis(ref, name):
+    gl = G.glow_metric(load(name), ref.fiber, ref_point=ref.cross)
+    assert gl.ok and not gl.saturated
+    assert gl.G > 500
+    # the spot is where the template predicts the lens axis (within 0.1 mm)
+    assert abs(gl.s_px * ref.k_mm_per_px) < 0.1
+
+
+def test_glow_ordering(ref):
+    Gs = [G.glow_metric(load(n), ref.fiber).G for n in ('glow_1.jpg', 'glow_2.jpg', 'glow_3.jpg')]
+    assert Gs[2] > Gs[0] > Gs[1]
+
+
+def test_scan_summary():
+    xs = np.linspace(0, 10, 21)
+    deltas = 0.02 + 0.003 * xs          # 20 um offset + 3 mrad tilt
+    s = G.scan_summary(xs, deltas, 0.05)
+    assert s['n'] == 21
+    assert abs(s['R'] - 0.03) < 1e-9
+    assert abs(s['lens_shift'] - 0.035) < 1e-9
+    assert abs(s['tilt_mrad'] - 3.0) < 0.01
+    assert s['bow'] < 1e-9
+    assert s['in_tol'] is False or s['max_abs'] <= 0.05
+    big = G.scan_summary(xs, 0.02 * xs, 0.05)
+    assert not big['fits_one_position']
+
+
+def test_overlay_runs(ref):
+    img = G.draw_overlay(load('lit_template_dark_bg.jpg'), ref, tol_ok=True)
+    assert img.shape == (1024, 1280, 3)

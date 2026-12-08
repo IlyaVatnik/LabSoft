@@ -1,0 +1,696 @@
+'''Image processing for the lens-fiber focus module (ImpulseMaker "Фокус" tab).
+
+No Qt and no hardware: every function takes a grayscale frame (numpy array)
+and returns plain data, so the module is tested on saved microscope frames.
+
+Geometry (see the ТЗ, sections «Фокусное расстояние и центр линзы» and
+«Алгоритм обработки изображения»):
+
+* The fiber is a thin straight line in the frame (bright glint or dark line,
+  the sign of contrast may change along the fiber).
+* A printed template sits on the lens mount (Thorlabs RSP1/M). Two prongs at
+  the optical-axis height stick out toward the fiber, 33 mm apart, their tips
+  ``prong_offset_mm`` in front of the smooth face of the mount.
+* The lens centre projects to the midpoint M of the two prong tips; the lens
+  axis (beam direction) is the normal to the tip line.
+* Focal distance d = distance from M along the lens axis to the fiber line,
+  converted to mm, plus ``prong_offset_mm + lens_offset_mm`` (flat surface of
+  the lens is recessed by ``lens_offset_mm`` = s behind the smooth face).
+  It is compared with the back focal length (``bfl_mm``, 22.1 mm).
+
+Main entry points
+-----------------
+``measure(gray, params, hint=None)``  -> ``MeasureResult``
+``glow_metric(gray, fiber, ...)``     -> ``GlowResult``
+``scan_summary(xs, deltas, tol_mm)``  -> dict
+``draw_overlay(frame, result)``       -> BGR image for preview
+'''
+
+from dataclasses import dataclass, field
+import math
+
+import numpy as np
+from scipy.ndimage import map_coordinates, gaussian_filter1d
+
+try:
+    import cv2
+except ImportError as exc:  # pragma: no cover - depends on environment
+    raise ImportError('GapMeasure requires OpenCV: pip install opencv-python-headless') from exc
+
+
+DEFAULT_PARAMS = dict(
+    prong_sep_mm=33.0,      # distance between the two prong tips (template)
+    prong_offset_mm=3.0,    # prong tip in front of the smooth face of the mount
+    lens_offset_mm=1.7,     # s: flat lens surface behind the smooth face (measured 08.12.2026)
+    bfl_mm=22.1,            # back focal length of the lens
+    fiber_d_um=125.0,       # fiber diameter for the width-based scale check
+    local_half_mm=1.5,      # half-length of the fiber segment used for the local fit
+    profile_half_px=12,     # half-length of profiles across the fiber
+    bg_blur_px=31,          # box size for background subtraction
+    template_side='auto',   # 'auto', 'up', 'down' (side of the fiber where the template is)
+    template_polarity='bright',  # 'bright' (white print on dark background), 'dark', 'auto'
+    scale_source='tips',    # 'tips', 'fiber', 'manual'
+    manual_scale_mm_per_px=None,
+)
+
+
+# --------------------------------------------------------------------------
+# data classes
+
+@dataclass
+class FiberLine:
+    c: np.ndarray            # point on the line (x, y), px
+    e: np.ndarray            # unit direction along the fiber
+    resid_px: float = float('nan')
+    n_valid: int = 0
+    n_total: int = 0
+    contrast: float = 0.0
+    width_px: float = float('nan')
+
+    @property
+    def normal(self):
+        return np.array([-self.e[1], self.e[0]])
+
+    def distance(self, p):
+        '''Signed distance of point p to the line (along ``normal``).'''
+        return float(np.dot(np.asarray(p, float) - self.c, self.normal))
+
+    def angle_deg(self):
+        return math.degrees(math.atan2(self.e[1], self.e[0]))
+
+
+@dataclass
+class MeasureResult:
+    ok: bool = False
+    reason: str = ''
+    fiber: FiberLine = None
+    tips: list = field(default_factory=list)       # [(x, y), (x, y)], left to right along the fiber
+    mid: np.ndarray = None                          # projection of the lens centre
+    axis: np.ndarray = None                         # unit vector from mid toward the fiber
+    cross: np.ndarray = None                        # lens axis ∩ fiber line, px
+    t_px: float = float('nan')                      # |mid -> cross|, px
+    k_mm_per_px: float = float('nan')               # scale used
+    k_tips: float = float('nan')                    # scale from the prong separation
+    k_fiber: float = float('nan')                   # scale from the apparent fiber width
+    d_mm: float = float('nan')                      # focal distance from the flat lens surface
+    fiber_vs_lens_deg: float = float('nan')         # fiber direction vs lens plane
+    warnings: list = field(default_factory=list)
+
+
+@dataclass
+class GlowResult:
+    ok: bool = False
+    G: float = 0.0              # integrated brightness of the spot above background
+    peak: float = 0.0           # brightest raw value in the spot
+    x: float = float('nan')
+    y: float = float('nan')
+    s_px: float = float('nan')  # position along the fiber relative to the reference point, px
+    saturated: bool = False
+
+
+# --------------------------------------------------------------------------
+# helpers
+
+def to_gray(frame):
+    '''uint8/float BGR or gray -> float32 gray.'''
+    a = np.asarray(frame)
+    if a.ndim == 3:
+        a = cv2.cvtColor(a.astype(np.uint8) if a.dtype != np.uint8 else a, cv2.COLOR_BGR2GRAY)
+    return a.astype(np.float32)
+
+
+def _background(gray, size):
+    size = int(size) | 1
+    return cv2.blur(gray, (size, size))
+
+
+def _subpixel_peak(arr, i):
+    if 0 < i < len(arr) - 1:
+        a, b, c = arr[i - 1], arr[i], arr[i + 1]
+        den = a - 2 * b + c
+        if den != 0:
+            return i + 0.5 * (a - c) / den
+    return float(i)
+
+
+def _robust_line(t, o, w=None, n_iter=4):
+    '''Fit o = a + b t, dropping outliers > 3 sigma. Returns (a, b, mask, std).'''
+    mask = np.isfinite(o)
+    a = b = 0.0
+    std = float('nan')
+    for _ in range(n_iter):
+        if mask.sum() < 3:
+            return a, b, mask, std
+        b, a = np.polyfit(t[mask], o[mask], 1)
+        r = o - (a + b * t)
+        std = float(np.std(r[mask]))
+        new = np.isfinite(o) & (np.abs(r) <= 3 * std + 0.3)
+        if np.array_equal(new, mask):
+            break
+        mask = new
+    return a, b, mask, std
+
+
+# --------------------------------------------------------------------------
+# fiber
+
+def _fit_fiber_along(dev, c, e, t_range, half, step=2.0, fix_direction=False):
+    '''Sample profiles across the line (c, e) for t in t_range, refit the line.'''
+    n = np.array([-e[1], e[0]])
+    ts = np.arange(t_range[0], t_range[1], step)
+    offs = np.arange(-half, half + 1, 1.0)
+    pts = c[None, None, :] + ts[:, None, None] * e[None, None, :] + offs[None, :, None] * n[None, None, :]
+    h, w = dev.shape
+    inside = ((pts[..., 0] >= 0) & (pts[..., 0] <= w - 1) & (pts[..., 1] >= 0) & (pts[..., 1] <= h - 1)).all(1)
+    prof = map_coordinates(dev, [pts[..., 1].ravel(), pts[..., 0].ravel()], order=1, mode='nearest')
+    prof = prof.reshape(len(ts), len(offs))
+    # smooth across and along the fiber before taking |.|: a 2-4 px wide
+    # fiber in a compressed frame has pixel-scale bright/dark artefacts
+    prof = gaussian_filter1d(prof, 1.5, axis=1)
+    prof = gaussian_filter1d(prof, 1.5, axis=0)
+    prof = np.abs(prof)
+    o = np.full(len(ts), np.nan)
+    amp = np.zeros(len(ts))
+    for i in range(len(ts)):
+        if not inside[i]:
+            continue
+        p = prof[i]
+        j = int(np.argmax(p))
+        tails = np.concatenate([p[:3], p[-3:]])
+        noise = np.median(np.abs(p - np.median(p))) * 1.4826 + 1e-3
+        base = np.median(tails)
+        if 4 <= j <= len(p) - 5 and p[j] - base > 4 * noise:
+            # centre of mass of the peak: unlike a parabola it does not lock
+            # to whole pixels when the fiber is only 2-4 px wide
+            win = slice(j - 4, j + 5)
+            wts = np.clip(p[win] - base - 0.25 * (p[j] - base), 0, None)
+            o[i] = offs[0] + float((np.arange(j - 4, j + 5) * wts).sum() / wts.sum())
+            amp[i] = p[j] - base
+    if fix_direction:
+        mask = np.isfinite(o)
+        a, b, std = 0.0, 0.0, float('nan')
+        for _ in range(4):
+            if mask.sum() < 3:
+                return None
+            a = float(np.median(o[mask]))
+            r = o - a
+            std = float(np.std(r[mask]))
+            new_mask = np.isfinite(o) & (np.abs(r) <= 3 * std + 0.3)
+            if np.array_equal(new_mask, mask):
+                break
+            mask = new_mask
+        a = float(np.mean(o[mask]))
+    else:
+        a, b, mask, std = _robust_line(ts, o)
+    if mask.sum() < 3:
+        return None
+    # new line: points c + t e + (a + b t) n
+    p0 = c + ts[0] * e + (a + b * ts[0]) * n
+    p1 = c + ts[-1] * e + (a + b * ts[-1]) * n
+    e_new = (p1 - p0) / np.linalg.norm(p1 - p0)
+    c_new = c + (a) * n  # point at t = 0 shifted onto the fitted line
+    # width: FWHM of the mean aligned profile
+    width = float('nan')
+    good = np.where(mask)[0]
+    if len(good) >= 5:
+        sh = []
+        for i in good:
+            sh.append(np.interp(offs, offs - (o[i] - 0.0), prof[i]))
+        mp = np.mean(sh, axis=0)
+        base = np.median(np.concatenate([mp[:3], mp[-3:]]))
+        top = mp.max()
+        above = np.where(mp - base >= 0.5 * (top - base))[0]
+        if len(above):
+            width = float(above[-1] - above[0] + 1)
+    return FiberLine(c=c_new, e=e_new, resid_px=std, n_valid=int(mask.sum()),
+                     n_total=int(inside.sum()), contrast=float(np.median(amp[mask])) if mask.any() else 0.0,
+                     width_px=width)
+
+
+def _line_extent(c, e, shape):
+    '''t-range of the line (c, e) inside the frame.'''
+    h, w = shape
+    ts = []
+    for k, lim in ((0, w - 1), (1, h - 1)):
+        if abs(e[k]) > 1e-9:
+            ts += [(0 - c[k]) / e[k], (lim - c[k]) / e[k]]
+    ts = sorted(ts)
+    if len(ts) == 2:
+        return ts[0], ts[1]
+    return ts[1], ts[2]  # middle two intersections bound the inside segment
+
+
+def fit_fiber(gray, c, e, params=None, t_range=None, fix_direction=False):
+    '''Refine a fiber line near (c, e). Returns FiberLine or None.'''
+    p = dict(DEFAULT_PARAMS, **(params or {}))
+    dev = gray - _background(gray, p['bg_blur_px'])
+    c = np.asarray(c, float)
+    e = np.asarray(e, float) / np.linalg.norm(e)
+    if e[0] < 0 or (e[0] == 0 and e[1] < 0):
+        e = -e
+    if t_range is None:
+        t_range = _line_extent(c, e, gray.shape)
+    line = None
+    half = p['profile_half_px']
+    for _ in range(3):
+        new = _fit_fiber_along(dev, c, e, t_range, half, fix_direction=fix_direction)
+        if new is None:
+            break
+        # keep the same parametrisation origin: project old c onto the new line
+        shift = np.dot(c - new.c, new.e)
+        c = new.c + shift * new.e
+        e = new.e
+        line = FiberLine(c=c, e=e, resid_px=new.resid_px, n_valid=new.n_valid,
+                         n_total=new.n_total, contrast=new.contrast, width_px=new.width_px)
+        half = max(6, int(round(half * 0.75)))
+    return line
+
+
+def fiber_candidates(gray, max_candidates=5):
+    '''Long thin straight structures (Hough on top-hat/black-hat), longest first.'''
+    g8 = np.clip(gray, 0, 255).astype(np.uint8)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    ridge = np.maximum(cv2.morphologyEx(g8, cv2.MORPH_TOPHAT, k),
+                       cv2.morphologyEx(g8, cv2.MORPH_BLACKHAT, k)).astype(np.float32)
+    h, w = gray.shape
+    out = []
+    for pct in (99.5, 99.0, 98.0):
+        thr = max(6.0, float(np.percentile(ridge, pct)))
+        mask = (ridge > thr).astype(np.uint8) * 255
+        lines = cv2.HoughLinesP(mask, 1, np.pi / 720, threshold=60,
+                                minLineLength=int(0.2 * max(h, w)), maxLineGap=25)
+        if lines is not None:
+            L = lines.reshape(-1, 4).astype(float)
+            lens = np.hypot(L[:, 2] - L[:, 0], L[:, 3] - L[:, 1])
+            for i in np.argsort(-lens):
+                x0, y0, x1, y1 = L[i]
+                c = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+                e = np.array([x1 - x0, y1 - y0]) / lens[i]
+                # skip near-duplicates
+                if any(abs(np.dot(c - cc, np.array([-ee[1], ee[0]]))) < 8 and abs(np.dot(e, ee)) > 0.995
+                       for cc, ee in out):
+                    continue
+                out.append((c, e))
+                if len(out) >= max_candidates:
+                    return out
+        if out:
+            return out
+    return out
+
+
+def find_fiber(gray, params=None, hint=None):
+    '''Find the fiber line. *hint* = previous FiberLine (tracked first).'''
+    p = dict(DEFAULT_PARAMS, **(params or {}))
+    if hint is not None:
+        line = fit_fiber(gray, hint.c, hint.e, p)
+        if line is not None and line.n_valid >= 0.5 * max(1, line.n_total) and line.resid_px < 1.5:
+            return line
+    best, best_score = None, -1.0
+    for c, e in fiber_candidates(gray):
+        line = fit_fiber(gray, c, e, p)
+        if line is None or not np.isfinite(line.resid_px):
+            continue
+        thin = 1.0 if not np.isfinite(line.width_px) else 1.0 / max(1.0, line.width_px / 6.0)
+        score = line.n_valid * line.contrast * thin / (0.2 + line.resid_px)
+        if score > best_score:
+            best, best_score = line, score
+    return best
+
+
+# --------------------------------------------------------------------------
+# template prongs
+
+def _template_side(gray, fiber, p):
+    '''+1 if the template is on the +normal side of the fiber, -1 otherwise.'''
+    side = p.get('template_side', 'auto')
+    if side in ('up', 'down'):
+        # image 'up' = smaller y
+        return 1 if (fiber.normal[1] < 0) == (side == 'up') else -1
+    # auto: the template (lens) is on the side with the larger part of the frame
+    h, w = gray.shape
+    corners = np.array([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], float)
+    d = [fiber.distance(q) for q in corners]
+    return 1 if max(d) > -min(d) else -1
+
+
+def _tip_subpixel(rot, front, i, thr, sign, half_cols=80, depth_px=6.0):
+    '''Sub-pixel tip of a prong in the rotated frame (fiber below, rows grow
+    toward the fiber). Per column, the 50 % crossing of the edge is found by
+    linear interpolation; the tip is the vertex of a parabola fitted to the
+    front edge near its extreme (or the centroid of a flat front).'''
+    h, w = rot.shape
+    cols = np.arange(max(1, i - half_cols), min(w - 1, i + half_cols + 1))
+    edges = np.full(len(cols), np.nan)
+    for j, col in enumerate(cols):
+        if not np.isfinite(front[col]):
+            continue
+        prof = sign * (rot[:, col - 1:col + 2].mean(1) - thr)
+        r0 = int(front[col])
+        for k in range(min(h - 2, r0 + 3), max(0, r0 - 8), -1):
+            if prof[k] >= 0 > prof[k + 1]:
+                edges[j] = k + prof[k] / (prof[k] - prof[k + 1])
+                break
+    ok = np.isfinite(edges)
+    if ok.sum() < 3:
+        return None
+    emax = np.nanmax(edges)
+    sel = ok & (edges >= emax - depth_px)
+    x, y = cols[sel].astype(float), edges[sel]
+    if sel.sum() >= 5:
+        c2, c1, c0 = np.polyfit(x - x.mean(), y, 2)
+        if c2 < -1e-3:
+            xv = -c1 / (2 * c2)
+            if abs(xv) <= (x.max() - x.min()) / 2 + 1:
+                return float(x.mean() + xv), float(c0 - c1 * c1 / (4 * c2))
+    flat = ok & (edges >= emax - 1.5)
+    return float(cols[flat].mean()), float(edges[flat].mean())
+
+
+def find_tips(gray, fiber, params=None):
+    '''Find the prong tips of the template. Returns (tips, info).
+
+    The frame is rotated so that the fiber is horizontal and the template is
+    above it. The template is the foreground component attached to the far
+    (top) edge; its front toward the fiber, per column, gives a profile whose
+    two strongest protrusions are the prongs.
+    '''
+    p = dict(DEFAULT_PARAMS, **(params or {}))
+    info = {}
+    sgn = _template_side(gray, fiber, p)
+    # rotation: fiber direction -> +x, template side -> -y (up)
+    ang = math.degrees(math.atan2(fiber.e[1], fiber.e[0]))
+    h0, w0 = gray.shape
+    cx, cy = fiber.c
+    M = cv2.getRotationMatrix2D((float(cx), float(cy)), ang, 1.0)
+    # expand the canvas so that no part of the frame is cut off by the rotation
+    corners = np.array([[0, 0, 1], [w0 - 1, 0, 1], [0, h0 - 1, 1], [w0 - 1, h0 - 1, 1]], float)
+    rc = corners @ M.T
+    M[:, 2] -= rc.min(0)
+    w = int(math.ceil(np.ptp(rc[:, 0]))) + 1
+    h = int(math.ceil(np.ptp(rc[:, 1]))) + 1
+    rot = cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=-1)
+    valid = cv2.warpAffine(np.ones_like(gray), M, (w, h), flags=cv2.INTER_NEAREST, borderValue=0) > 0.5
+    cx, cy = M @ np.array([fiber.c[0], fiber.c[1], 1.0])
+    # after rotation the fiber is the row y = cy; is the template above (y < cy)?
+    toward = sgn * fiber.normal
+    test = M @ np.array([fiber.c[0] + 50 * toward[0], fiber.c[1] + 50 * toward[1], 1.0])
+    template_above = test[1] < cy
+    if not template_above:
+        rot = rot[::-1]
+        valid = valid[::-1]
+        fiber_row = h - 1 - cy
+    else:
+        fiber_row = cy
+    fiber_row = int(round(fiber_row))
+    info['flip'] = not template_above
+
+    # background level: band between template and fiber, and foreground mask
+    band = rot[max(0, fiber_row - int(0.45 * fiber_row)):max(1, fiber_row - 20)]
+    vband = valid[max(0, fiber_row - int(0.45 * fiber_row)):max(1, fiber_row - 20)]
+    vals = band[vband]
+    if vals.size < 100:
+        return [], dict(info, reason='no background band')
+    bg = float(np.median(vals))
+    mad = float(np.median(np.abs(vals - bg))) * 1.4826 + 1.0
+    hi = float(np.percentile(rot[valid & (np.arange(h)[:, None] < fiber_row - 20)], 99.5))
+    lo = float(np.percentile(rot[valid & (np.arange(h)[:, None] < fiber_row - 20)], 0.5))
+    contrast_up, contrast_dn = hi - bg, bg - lo
+    pol = p.get('template_polarity', 'bright')
+    if pol == 'bright':
+        contrast_dn = -1.0
+    elif pol == 'dark':
+        contrast_up = -1.0
+    if max(contrast_up, contrast_dn) < max(25.0, 6 * mad):
+        return [], dict(info, reason='template not contrasted against background', bg=bg)
+    # a low threshold keeps the template connected (printed legs are less
+    # bright than the saddle); the tip edge is located at the 50 % level
+    if contrast_up >= contrast_dn:
+        fg = rot > bg + 0.3 * contrast_up
+        thr = bg + 0.5 * contrast_up
+        sign = 1.0
+    else:
+        fg = (rot < bg - 0.3 * contrast_dn) & valid
+        thr = bg - 0.5 * contrast_dn
+        sign = -1.0
+    fg[fiber_row - 15:] = False                       # ignore the fiber and below
+    fg = cv2.morphologyEx(fg.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(fg)
+    # the template is a large component reaching far from the fiber (the
+    # saddle at the far side of the frame); fork and dirt stay near the fiber
+    far_row = int(np.argmax(valid.any(1)))            # first row with image data
+    reach = fiber_row - far_row
+    top_labels = set(i for i in range(1, n)
+                     if st[i, cv2.CC_STAT_TOP] <= fiber_row - 0.75 * reach
+                     and st[i, cv2.CC_STAT_AREA] > 500)
+    if not top_labels:
+        return [], dict(info, reason='no template component far from the fiber', bg=bg)
+    tmpl = np.isin(lab, list(top_labels))
+    # attach small pieces separated from the template by a thin seam
+    # (e.g. a drop at the very end of a printed prong)
+    for _ in range(3):
+        grown = cv2.dilate(tmpl.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        touching = set(np.unique(lab[grown & (lab > 0)])) - top_labels
+        touching = {i for i in touching if st[i, cv2.CC_STAT_AREA] >= 20}
+        if not touching:
+            break
+        top_labels |= touching
+        tmpl = np.isin(lab, list(top_labels))
+    rows = np.arange(h)[:, None]
+    front = np.where(tmpl, rows, -1).max(0).astype(float)    # lowest template row per column
+    front[front < 0] = np.nan
+    info.update(bg=bg, thr=thr, sign=sign)
+    cols = np.where(np.isfinite(front))[0]
+    if cols.size < 10:
+        return [], dict(info, reason='template front not found')
+    # protrusions: front minus its running baseline (wide median)
+    f = np.copy(front)
+    f[~np.isfinite(f)] = np.nanmin(front)
+    base = np.array([np.median(f[max(0, i - 150):i + 150]) for i in range(len(f))])
+    prot = f - base
+    prot[~np.isfinite(front)] = -1e9
+    peaks = []
+    work = prot.copy()
+    for _ in range(2):
+        i = int(np.argmax(work))
+        if work[i] < 8:          # prongs must stick out at least 8 px
+            break
+        peaks.append(i)
+        work[max(0, i - int(0.25 * w)):i + int(0.25 * w)] = -1e9
+    if len(peaks) < 1:
+        return [], dict(info, reason='prongs not found')
+    tips_rot = []
+    for i in sorted(peaks):
+        tip = _tip_subpixel(rot, front, i, thr, sign)
+        if tip is not None:
+            tips_rot.append(tip)
+    # back to image coordinates
+    Minv = cv2.invertAffineTransform(M)
+    tips = []
+    for x, y in tips_rot:
+        if info['flip']:
+            y = h - 1 - y
+        q = Minv @ np.array([x, y, 1.0])
+        tips.append((float(q[0]), float(q[1])))
+    info['protrusion_px'] = [float(prot[i]) for i in sorted(peaks)]
+    return tips, info
+
+
+# --------------------------------------------------------------------------
+# measurement
+
+def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
+    '''Full measurement of one frame.
+
+    hint       -- previous FiberLine for tracking;
+    beam_point -- (x, y) where the beam actually hits the fiber (from the glow
+                  mode); the local fiber fit is centred there if given;
+    axis_hint  -- (mid, axis) from an earlier two-prong frame, used when only
+                  one prong is visible.
+    '''
+    p = dict(DEFAULT_PARAMS, **(params or {}))
+    gray = to_gray(gray)
+    res = MeasureResult()
+    fiber = find_fiber(gray, p, hint)
+    if fiber is None:
+        res.reason = 'fiber not found'
+        return res
+    res.fiber = fiber
+    tips, info = find_tips(gray, fiber, p)
+    res.tips = tips
+    if len(tips) == 2:
+        t1, t2 = np.array(tips[0]), np.array(tips[1])
+        sep = float(np.linalg.norm(t2 - t1))
+        mid = (t1 + t2) / 2
+        u = (t2 - t1) / sep
+        axis = np.array([-u[1], u[0]])
+        if np.dot(axis, fiber.normal) * fiber.distance(mid) > 0:
+            axis = -axis                     # point from the template toward the fiber
+        res.k_tips = p['prong_sep_mm'] / sep
+        res.fiber_vs_lens_deg = math.degrees(math.atan2(u[0] * fiber.e[1] - u[1] * fiber.e[0], np.dot(u, fiber.e)))
+    elif len(tips) == 1 and axis_hint is not None:
+        mid, axis = np.asarray(axis_hint[0], float), np.asarray(axis_hint[1], float)
+        res.warnings.append('one prong visible: lens axis taken from an earlier frame')
+    else:
+        res.reason = 'prong tips not found' + (': ' + info.get('reason', '') if info.get('reason') else '')
+        return res
+    res.mid, res.axis = mid, axis
+
+    # intersection of the lens axis with the fiber line
+    def cross_with(line):
+        den = np.dot(axis, line.normal)
+        if abs(den) < 1e-9:
+            return None, float('nan')
+        t = -line.distance(mid) / den
+        return mid + t * axis, t
+
+    cross, t = cross_with(fiber)
+    if cross is None:
+        res.reason = 'lens axis parallel to the fiber'
+        return res
+
+    # scale
+    if np.isfinite(fiber.width_px) and fiber.width_px > 0:
+        res.k_fiber = p['fiber_d_um'] / 1000.0 / fiber.width_px
+    src = p['scale_source']
+    if src == 'manual' and p.get('manual_scale_mm_per_px'):
+        k = float(p['manual_scale_mm_per_px'])
+    elif src == 'fiber' and np.isfinite(res.k_fiber):
+        k = res.k_fiber
+    elif np.isfinite(res.k_tips):
+        k = res.k_tips
+    elif p.get('manual_scale_mm_per_px'):
+        k = float(p['manual_scale_mm_per_px'])
+        res.warnings.append('scale from settings (prong separation not available)')
+    else:
+        res.reason = 'no scale'
+        return res
+    res.k_mm_per_px = k
+
+    # local refit of the fiber around the beam point
+    centre = np.asarray(beam_point, float) if beam_point is not None else cross
+    half_px = p['local_half_mm'] / k
+    tc = float(np.dot(centre - fiber.c, fiber.e))
+    local = fit_fiber(gray, fiber.c, fiber.e, p, t_range=(tc - half_px, tc + half_px),
+                      fix_direction=True)
+    if local is not None and local.n_valid >= 10:
+        res.fiber = local
+        cross2, t2 = cross_with(local)
+        if cross2 is not None:
+            cross, t = cross2, t2
+    else:
+        res.warnings.append('local fiber fit failed, global line used')
+
+    res.cross, res.t_px = cross, float(t)
+    res.d_mm = float(t) * k + p['prong_offset_mm'] + p['lens_offset_mm']
+    if res.fiber.resid_px > 1.0:
+        res.warnings.append('fiber fit residual %.2f px' % res.fiber.resid_px)
+    res.ok = True
+    return res
+
+
+# --------------------------------------------------------------------------
+# glow
+
+def glow_metric(gray, fiber, ref_point=None, band_px=15, win=15, sat_level=250):
+    '''Brightness of the glowing spot on the fiber (lighting off, laser on).
+
+    The spot is searched in a band of +-band_px around the fiber line. G is
+    the sum of (I - background) over a win x win window around the brightest
+    pixel. s_px is the spot position along the fiber relative to *ref_point*
+    (e.g. the lens-axis crossing point).
+    '''
+    gray = to_gray(gray)
+    h, w = gray.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    dist = np.abs((xx - fiber.c[0]) * fiber.normal[0] + (yy - fiber.c[1]) * fiber.normal[1])
+    band = dist <= band_px
+    out = GlowResult()
+    if not band.any():
+        return out
+    bg = float(np.median(gray[band]))
+    masked = np.where(band, gray, -1)
+    iy, ix = np.unravel_index(int(np.argmax(masked)), masked.shape)
+    r = win // 2
+    sub = gray[max(0, iy - r):iy + r + 1, max(0, ix - r):ix + r + 1]
+    out.G = float(np.clip(sub - bg, 0, None).sum())
+    out.peak = float(gray[iy, ix])
+    # intensity-weighted centroid for a stable position
+    wts = np.clip(sub - bg, 0, None)
+    if wts.sum() > 0:
+        gy, gx = np.mgrid[max(0, iy - r):iy + r + 1, max(0, ix - r):ix + r + 1]
+        out.x = float((gx * wts).sum() / wts.sum())
+        out.y = float((gy * wts).sum() / wts.sum())
+    else:
+        out.x, out.y = float(ix), float(iy)
+    if ref_point is not None:
+        out.s_px = float(np.dot(np.array([out.x, out.y]) - np.asarray(ref_point, float), fiber.e))
+    out.saturated = out.peak >= sat_level
+    out.ok = out.peak - bg > 20
+    return out
+
+
+# --------------------------------------------------------------------------
+# scan summary
+
+def scan_summary(xs, deltas, tol_mm):
+    '''Summary of a scan: deltas (mm) at stage coordinates xs (mm).
+
+    Returns a dict with range R, verdict, recommended lens shift (positive =
+    lens toward the fiber), tilt of the fiber relative to the stage axis (mrad)
+    and the residual bow after removing the tilt.
+    '''
+    x = np.asarray(xs, float)
+    d = np.asarray(deltas, float)
+    ok = np.isfinite(x) & np.isfinite(d)
+    x, d = x[ok], d[ok]
+    out = dict(n=int(ok.sum()))
+    if out['n'] == 0:
+        return dict(out, verdict='no data')
+    dmax, dmin = float(d.max()), float(d.min())
+    R = dmax - dmin
+    out.update(R=R, max=dmax, min=dmin, max_abs=float(np.abs(d).max()),
+               in_tol=bool(np.abs(d).max() <= tol_mm))
+    # delta > 0: fiber is farther than the focus -> move the lens toward the fiber
+    out['lens_shift'] = (dmax + dmin) / 2.0
+    out['fits_one_position'] = bool(R <= 2 * tol_mm)
+    if out['n'] >= 2 and np.ptp(x) > 0:
+        b, a = np.polyfit(x, d, 1)
+        out['tilt_mrad'] = float(math.atan(b) * 1000.0)
+        out['bow'] = float(np.abs(d - (a + b * x)).max())
+    if out['in_tol']:
+        out['verdict'] = 'в допуске'
+    elif out['fits_one_position']:
+        out['verdict'] = 'вне допуска, исправляется сдвигом линзы'
+    else:
+        out['verdict'] = 'вне допуска, одной позицией линзы не исправить'
+    return out
+
+
+# --------------------------------------------------------------------------
+# overlay
+
+def draw_overlay(frame, res=None, glow=None, tol_ok=None):
+    '''Return a BGR copy of *frame* with the detected geometry drawn on it.'''
+    img = np.asarray(frame)
+    if img.ndim == 2:
+        img = cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    else:
+        img = img.copy()
+    h, w = img.shape[:2]
+    th = max(1, w // 640)
+    if res is not None and res.fiber is not None:
+        f = res.fiber
+        t0, t1 = _line_extent(f.c, f.e, (h, w))
+        a = tuple(int(v) for v in f.c + t0 * f.e)
+        b = tuple(int(v) for v in f.c + t1 * f.e)
+        cv2.line(img, a, b, (255, 200, 0), th)
+    if res is not None:
+        for tx, ty in res.tips:
+            cv2.drawMarker(img, (int(tx), int(ty)), (0, 255, 255), cv2.MARKER_CROSS, 24, th + 1)
+        if res.mid is not None and res.cross is not None:
+            colour = (0, 200, 0) if tol_ok else ((0, 0, 255) if tol_ok is False else (0, 200, 255))
+            cv2.line(img, tuple(int(v) for v in res.mid), tuple(int(v) for v in res.cross), colour, th)
+            cv2.circle(img, tuple(int(v) for v in res.cross), 6 * th, colour, th)
+    if glow is not None and glow.ok:
+        cv2.circle(img, (int(glow.x), int(glow.y)), 10 * th, (0, 0, 255) if glow.saturated else (255, 0, 255), th)
+    return img
