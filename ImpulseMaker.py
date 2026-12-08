@@ -875,10 +875,17 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         g = self._baseGeometry
         t = g[self.tabWidget]
         self.tabWidget.setGeometry(t.x(), t.y(), t.width() + dw, t.height() + dh_tab)
+        # the log box ends at the bottom of the central widget (in IM.ui it was
+        # taller than the space left under the menu and status bars)
         b = g[self.LogBox]
-        self.LogBox.setGeometry(b.x(), b.y() + dh_tab, b.width() + dw, b.height() + dh_log)
+        central_h = self.height() - self.menuBar().height()
+        if self.statusBar().isVisible():
+            central_h -= self.statusBar().height()
+        y = b.y() + dh_tab
+        h = max(60, central_h - y - 4)
+        self.LogBox.setGeometry(b.x(), y, b.width() + dw, h)
         f = g[self.LogField]
-        self.LogField.setGeometry(f.x(), f.y(), f.width() + dw, f.height() + dh_log)
+        self.LogField.setGeometry(f.x(), f.y(), b.width() + dw - 2 * f.x(), max(30, h - f.y() - 8))
 
     def closeEvent(self, event):
         try:

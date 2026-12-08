@@ -1308,7 +1308,7 @@ p, li { white-space: pre-wrap; }
         <x>5</x>
         <y>236</y>
         <width>225</width>
-        <height>140</height>
+        <height>166</height>
        </rect>
       </property>
       <property name="title">
@@ -1320,7 +1320,7 @@ p, li { white-space: pre-wrap; }
          <x>8</x>
          <y>16</y>
          <width>212</width>
-         <height>120</height>
+         <height>146</height>
         </rect>
        </property>
        <layout class="QGridLayout" name="focusControlLayout">
@@ -1427,6 +1427,16 @@ p, li { white-space: pre-wrap; }
           </property>
           <property name="text">
            <string>Снимок</string>
+          </property>
+         </widget>
+        </item>
+        <item row="5" column="0" colspan="2">
+         <widget class="QPushButton" name="focusOpenScanButton">
+          <property name="toolTip">
+           <string>Открыть сохранённые прогоны (CSV) — можно несколько сразу для сравнения</string>
+          </property>
+          <property name="text">
+           <string>Открыть прогон (CSV)…</string>
           </property>
          </widget>
         </item>
