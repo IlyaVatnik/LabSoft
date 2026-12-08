@@ -29,7 +29,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from common.Common import Worker
 from im_classes import GapMeasure as GM
-from im_classes.FocusSession import FocusSession
+from im_classes.FocusSession import FocusSession, load_scan_csv
 
 try:
     from im_classes.GapCamera import GapCamera, GapCameraError
@@ -171,6 +171,7 @@ class FocusController:
         m.focusSaveButton.clicked.connect(self.save_scan)
         m.focusFullFrameButton.clicked.connect(self.show_full_frame)
         m.focusSnapshotButton.clicked.connect(self.save_snapshot)
+        m.focusOpenScanButton.clicked.connect(self.open_scans)
         for box, setter in (
                 (m.camIndexBox, lambda v: self._set_cfg('camera_index', int(v))),
                 (m.fiberDiamBox, lambda v: self._set_param('fiber_d_um', float(v))),
@@ -702,16 +703,95 @@ class FocusController:
             self.m.focusVerdictLabel.setText('Прогон: нет достоверных точек')
             return
         self._plot_scan(summary)
-        s = summary
-        text = 'R = %.0f мкм, %s' % (s['R'] * 1000, s['verdict'])
-        if s['fits_one_position'] and not s['in_tol']:
-            text += '; сдвиньте линзу на %.0f мкм %s' % (
-                abs(s['lens_shift']) * 1000, 'к волокну' if s['lens_shift'] > 0 else 'от волокна')
-        if 'tilt_mrad' in s:
-            text += '; перекос волокна к оси подвижки %.2f мрад, изгиб %.0f мкм' % (
-                s['tilt_mrad'], s['bow'] * 1000)
+        text = self._summary_text(summary)
         self.m.focusVerdictLabel.setText(text)
         self.m.logText('Прогон завершён: ' + text)
+
+    @staticmethod
+    def _summary_text(s):
+        '''One-line verdict from a scan summary (live or read from a CSV).'''
+        def f(key):
+            v = s.get(key)
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+        parts = []
+        if f('R') is not None:
+            parts.append('R = %.0f мкм' % (f('R') * 1000))
+        if s.get('verdict'):
+            parts.append(str(s['verdict']))
+        text = ', '.join(parts)
+        if s.get('fits_one_position') is True and s.get('in_tol') is False and f('lens_shift') is not None:
+            text += '; сдвиньте линзу на %.0f мкм %s' % (
+                abs(f('lens_shift')) * 1000, 'к волокну' if f('lens_shift') > 0 else 'от волокна')
+        if f('tilt_mrad') is not None:
+            text += '; перекос волокна к оси подвижки %.2f мрад' % f('tilt_mrad')
+            if f('bow') is not None:
+                text += ', изгиб %.0f мкм' % (f('bow') * 1000)
+        if f('glow_G') is not None:
+            text += '; фокус по свечению: G = %.0f' % f('glow_G')
+            if f('glow_G_max') is not None:
+                text += ' (макс. %.0f)' % f('glow_G_max')
+            if s.get('glow_saturated') is True:
+                text += ', пересвет'
+        return text
+
+    def open_scans(self):
+        '''Load one or several saved scans (CSV) and plot them together.'''
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self.m, 'Открыть прогоны фокуса', 'saves', 'Прогон фокуса (focus_scan_*.csv);;CSV (*.csv)')
+        if not paths:
+            return
+        scans = []
+        for p in sorted(paths):
+            try:
+                scans.append(load_scan_csv(p))
+            except Exception as exc:
+                self.m.logWarningText('Не открыт %s: %s' % (os.path.basename(p), exc))
+        if scans:
+            self.show_scans(scans)
+
+    def show_scans(self, scans):
+        ax = self._clear_plot()
+        tols = [sc['summary'].get('tol_um') for sc in scans]
+        tol = next((t for t in tols if isinstance(t, float)), float(self.session.cfg['tol_um']))
+        ax.axhspan(-tol, tol, color='green', alpha=0.12)
+        ax.axhline(0, color='gray', lw=0.8)
+        xs = []
+        for sc in scans:
+            if not sc['x']:
+                continue
+            label = sc['name'].replace('focus_scan_', '').replace('.csv', '')
+            ax.plot(sc['x'], sc['delta_um'], 'o-', ms=3, label=label)
+            xs += sc['x']
+        if xs:
+            lo, hi = min(xs), max(xs)
+            pad = 0.03 * (hi - lo) if hi > lo else 0.5
+            ax.set_xlim(lo - pad, hi + pad)
+        ax.set_xlabel('x, мм')
+        ax.set_ylabel('δ, мкм')
+        if len(scans) > 1:
+            ax.legend(fontsize=7)
+        else:
+            s = scans[0]['summary']
+            title = scans[0]['name']
+            if isinstance(s.get('R'), float):
+                title += ':  R = %.0f мкм' % (s['R'] * 1000)
+            ax.set_title(title, fontsize=9)
+        self.canvas.draw()
+        lines = []
+        for sc in scans:
+            s = sc['summary']
+            line = '%s: %d точек' % (sc['name'], len(sc['x']))
+            txt = self._summary_text(s)
+            if txt:
+                line += '; ' + txt
+            if isinstance(s.get('d0_mm'), float):
+                line += '; d0 = %.3f мм' % s['d0_mm']
+            lines.append(line)
+            self.m.logText('Прогон из файла ' + line)
+        self.m.focusVerdictLabel.setText('\n'.join(lines))
+        tabs = getattr(self.m, 'focusViewTabs', None)
+        if tabs is not None:
+            tabs.setCurrentWidget(self.m.focusPlotPage)
 
     def save_scan(self):
         if not self.session.scan_points:

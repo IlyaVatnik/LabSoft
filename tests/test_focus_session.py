@@ -165,3 +165,40 @@ def test_glow_G_written_to_scan_csv(lit, tmp_path):
     # a geometric fix of d0 drops the glow record
     s.fix_focus(res)
     assert 'glow_G' not in s.cfg
+
+
+def test_load_scan_csv_roundtrip(lit, tmp_path):
+    from im_classes.FocusSession import load_scan_csv
+    s = FocusSession(config=load_config(None))
+    s.measure(lit)
+    s.fix_focus()
+    s.run_scan([70.0, 70.5, 71.0], move_to=lambda x: None, grab=lambda n: lit, sleep=lambda t: None)
+    path = s.save_scan(str(tmp_path))[0]
+    sc = load_scan_csv(path)
+    assert sc['x'] == [70.0, 70.5, 71.0]
+    assert len(sc['delta_um']) == 3
+    assert sc['summary']['n'] == 3.0
+    assert sc['summary']['in_tol'] is True
+    assert sc['summary']['tol_um'] == 50.0
+    assert isinstance(sc['summary']['verdict'], str)
+
+
+def test_load_scan_csv_old_format(tmp_path):
+    '''Files saved before tol_um was added (e.g. focus_scan_20261208_165315.csv).'''
+    from im_classes.FocusSession import load_scan_csv
+    p = tmp_path / 'focus_scan_old.csv'
+    p.write_text('x_mm;d_mm;delta_um;resid_px;n_valid;time;note\r\n'
+                 '77.0000;21.0371;4.3;0.221;54;16:52:14;\r\n'
+                 '78.0000;21.0404;7.6;0.244;54;16:52:16;\r\n\r\n'
+                 'n;2\r\nR;0.0033\r\nin_tol;True\r\nverdict;в допуске\r\nd0_mm;21.03\r\n', encoding='utf-8')
+    sc = load_scan_csv(str(p))
+    assert sc['x'] == [77.0, 78.0] and sc['delta_um'] == [4.3, 7.6]
+    assert sc['summary']['d0_mm'] == 21.03 and 'tol_um' not in sc['summary']
+
+
+def test_load_scan_csv_rejects_other_files(tmp_path):
+    from im_classes.FocusSession import load_scan_csv
+    p = tmp_path / 'x.csv'
+    p.write_text('a;b\n1;2\n', encoding='utf-8')
+    with pytest.raises(ValueError):
+        load_scan_csv(str(p))

@@ -45,6 +45,45 @@ DEFAULT_CONFIG = dict(
 )
 
 
+def _num(v):
+    '''"0.12" -> 0.12, "True"/"False" -> bool, anything else stays a string.'''
+    if v in ('True', 'False'):
+        return v == 'True'
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return v
+
+
+def load_scan_csv(path):
+    '''Read a CSV written by FocusSession.save_scan.
+
+    Returns dict(x, d_mm, delta_um, resid_px, note: lists of points;
+    summary: dict of the key;value lines after the table; name).'''
+    out = dict(x=[], d_mm=[], delta_um=[], resid_px=[], note=[], summary={},
+               name=os.path.basename(path))
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rows = list(csv.reader(f, delimiter=';'))
+    if not rows or rows[0][:3] != ['x_mm', 'd_mm', 'delta_um']:
+        raise ValueError('%s: это не файл прогона фокуса' % out['name'])
+    i = 1
+    while i < len(rows) and any(c.strip() for c in rows[i]):
+        r = rows[i] + [''] * 7
+        try:
+            out['x'].append(float(r[0]))
+            out['d_mm'].append(float(r[1]))
+            out['delta_um'].append(float(r[2]))
+            out['resid_px'].append(float(r[3]) if r[3] else float('nan'))
+            out['note'].append(r[6])
+        except ValueError:
+            pass
+        i += 1
+    for r in rows[i:]:
+        if len(r) >= 2 and r[0].strip():
+            out['summary'][r[0].strip()] = _num(r[1].strip())
+    return out
+
+
 def load_config(path):
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     if path and os.path.exists(path):
@@ -278,6 +317,7 @@ class FocusSession:
                 for k, v in self.summary.items():
                     w.writerow([k, v])
                 w.writerow(['d0_mm', self.d0])
+                w.writerow(['tol_um', '%g' % float(self.cfg['tol_um'])])
                 # focus by glow, if d0 was fixed that way
                 if self.cfg.get('glow_G') is not None:
                     w.writerow(['glow_G', '%.0f' % self.cfg['glow_G']])
