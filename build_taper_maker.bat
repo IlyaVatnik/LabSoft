@@ -6,9 +6,19 @@ echo ============================================
 echo  Building TaperMaker
 echo ============================================
 
-python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+echo Regenerating ui\TM.py from ui\TM.ui...
+python -m PyQt5.uic.pyuic "ui\TM.ui" -o "ui\TM.py"
+if errorlevel 1 goto :error
+
+python -m PyInstaller --noconfirm --clean --onefile --console ^
     --name TaperMaker ^
+    --icon "assets\tapermaker.ico" ^
+    --add-data "assets\tapermaker.ico;assets" ^
     --add-data "libs\thorlabs_apt\APT.dll;libs\thorlabs_apt" ^
+    --collect-submodules instruments ^
+    --hidden-import instruments.thorlabs.sc10 ^
+    --hidden-import xdrlib ^
+    --hidden-import xdrlib3 ^
     TaperMaker.py
 
 if errorlevel 1 goto :error

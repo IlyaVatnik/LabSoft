@@ -1,0 +1,204 @@
+'''Tests for im_classes/FocusSession.py with a simulated camera and stage.'''
+import os
+import sys
+import threading
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip('cv2')
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from im_classes import GapMeasure as GM  # noqa: E402
+from im_classes.FocusSession import FocusSession, load_config, save_config  # noqa: E402
+
+DATA = os.path.join(ROOT, 'tests', 'data')
+
+
+@pytest.fixture(scope='module')
+def lit():
+    return GM.to_gray(cv2.imread(os.path.join(DATA, 'lit_template_dark_bg.jpg')))
+
+
+def shift_rows(gray, row_from, dy, dx=0.0):
+    '''Shift the part of the frame below row_from (fiber, fork) by (dx, dy).'''
+    M = np.float32([[1, 0, dx], [0, 1, dy]])
+    sh = cv2.warpAffine(gray, M, (gray.shape[1], gray.shape[0]),
+                        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    out = gray.copy()
+    out[row_from:] = sh[row_from:]
+    return out
+
+
+class FakeRig:
+    '''Stage moving the fiber; the fiber is tilted, so it shifts across.'''
+
+    def __init__(self, lit, tilt_px_per_mm=0.0, offset_px=0.0):
+        self.lit, self.x = lit, 0.0
+        self.tilt, self.offset = tilt_px_per_mm, offset_px
+        self.moves = []
+
+    def move_to(self, x):
+        self.x = x
+        self.moves.append(x)
+
+    def grab(self, n=1):
+        return shift_rows(self.lit, 600, self.offset + self.tilt * self.x)
+
+
+def test_config_roundtrip(tmp_path):
+    path = str(tmp_path / 'focus_config.json')
+    cfg = load_config(path)
+    cfg['tol_um'] = 40
+    cfg['params']['lens_offset_mm'] = 1.9
+    save_config(cfg, path)
+    cfg2 = load_config(path)
+    assert cfg2['tol_um'] == 40 and cfg2['params']['lens_offset_mm'] == 1.9
+    assert cfg2['params']['prong_sep_mm'] == 33.0     # defaults kept
+
+
+def test_fix_focus_and_delta(lit):
+    s = FocusSession(config=load_config(None))
+    res, delta = s.measure(lit)
+    assert res.ok
+    assert abs(delta - (res.d_mm - 22.1)) < 1e-9       # d0 defaults to the BFL
+    s.fix_focus(res)
+    res2, delta2 = s.measure(lit)
+    assert abs(delta2) < 0.003
+
+
+def test_scan_positions():
+    s = FocusSession(config=load_config(None))
+    assert s.scan_positions(10, 12, 0.5) == [10, 10.5, 11, 11.5, 12]
+    assert s.scan_positions(12, 10, 0.7)[-1] == 12
+    assert s.scan_positions(5, 5, 0.5) == [5]
+
+
+def test_scan_detects_tilt(lit):
+    s = FocusSession(config=load_config(None))
+    s.cfg['settle_s'] = 0
+    rig = FakeRig(lit, tilt_px_per_mm=0.6)            # 0.6 px/mm ~ 17 um/mm
+    s.fix_focus(s.measure(rig.grab())[0])
+    pts = []
+    summary = s.run_scan(s.scan_positions(0, 4, 1.0), rig.move_to, rig.grab,
+                         on_point=pts.append, sleep=lambda t: None)
+    assert rig.moves == [0, 1, 2, 3, 4]
+    assert len(pts) == 5 and all(p.ok for p in pts)
+    # fiber moves down = away from the lens: delta grows ~0.6 px * 28 um per mm
+    k = s.last.k_mm_per_px
+    assert abs(summary['R'] - 4 * 0.6 * k) < 0.012
+    assert summary['tilt_mrad'] > 0
+    assert summary['lens_shift'] > 0                 # move the lens toward the fiber
+
+
+def test_scan_stop(lit):
+    s = FocusSession(config=load_config(None))
+    s.cfg['settle_s'] = 0
+    rig = FakeRig(lit)
+    stop = threading.Event()
+
+    def on_point(p):
+        if len(s.scan_points) == 2:
+            stop.set()
+    s.run_scan(s.scan_positions(0, 10, 1.0), rig.move_to, rig.grab, stop_event=stop,
+               on_point=on_point, sleep=lambda t: None)
+    assert len(s.scan_points) == 2
+
+
+def test_lens_shift_calibration(lit):
+    s = FocusSession(config=load_config(None))
+    r0, _ = s.measure(lit)
+    s.lens_calib_start(r0)
+    # template moved 20 px up (away from the fiber) = "5 mm" in this test
+    moved = lit.copy()
+    M = np.float32([[1, 0, 0], [0, 1, -20]])
+    up = cv2.warpAffine(lit, M, (lit.shape[1], lit.shape[0]), borderMode=cv2.BORDER_REFLECT)
+    moved[:500] = up[:500]
+    r1, _ = s.measure(moved)
+    out = s.lens_calib_finish(r1, shift_mm=5.0)
+    assert abs(out['px'] - 20) < 1.0
+    assert abs(out['k_mm_per_px'] - 0.25) < 0.015
+    assert s.params['scale_source'] == 'manual'
+
+
+def test_glow_fix(lit):
+    s = FocusSession(config=load_config(None))
+    res, _ = s.measure(lit)
+    s.glow_start()
+    for name in ('glow_2.jpg', 'glow_1.jpg', 'glow_3.jpg'):
+        st, gl = s.glow_update(cv2.imread(os.path.join(DATA, name)), window_s=0.0)
+    assert st.G_max >= st.G > 0
+    assert abs(st.s_mm) < 0.1
+    d0, corr = s.glow_fix(res)
+    assert d0 == pytest.approx(res.d_mm)
+    assert s.cfg['beam_point'] is not None
+    # with the beam point the next measurement fits the fiber around the spot
+    res2, delta = s.measure(lit)
+    assert res2.ok and abs(delta) < 0.01
+
+
+def test_save_scan(lit, tmp_path):
+    s = FocusSession(config=load_config(None))
+    s.cfg['settle_s'] = 0
+    rig = FakeRig(lit, tilt_px_per_mm=0.3)
+    s.run_scan([0, 1, 2], rig.move_to, rig.grab, sleep=lambda t: None)
+    paths = s.save_scan(str(tmp_path), stamp='t')
+    assert os.path.exists(paths[0]) and paths[0].endswith('.csv')
+    assert len(paths) == 2 and os.path.exists(paths[1])
+
+
+def test_glow_G_written_to_scan_csv(lit, tmp_path):
+    s = FocusSession(config=load_config(None))
+    res, _ = s.measure(lit)
+    s.glow_start()
+    for name in ('glow_1.jpg', 'glow_3.jpg'):
+        st, gl = s.glow_update(cv2.imread(os.path.join(DATA, name)), window_s=0.0)
+    s.glow_stop()
+    s.glow_fix(res)
+    assert s.cfg['glow_G'] == pytest.approx(st.G) and s.cfg['glow_G_max'] == pytest.approx(st.G_max)
+    s.run_scan([0.0, 1.0], move_to=lambda x: None, grab=lambda n: lit, sleep=lambda t: None)
+    path = s.save_scan(str(tmp_path))[0]
+    text = open(path, encoding='utf-8').read()
+    assert 'glow_G;%.0f' % st.G in text and 'glow_G_max;' in text
+    # a geometric fix of d0 drops the glow record
+    s.fix_focus(res)
+    assert 'glow_G' not in s.cfg
+
+
+def test_load_scan_csv_roundtrip(lit, tmp_path):
+    from im_classes.FocusSession import load_scan_csv
+    s = FocusSession(config=load_config(None))
+    s.measure(lit)
+    s.fix_focus()
+    s.run_scan([70.0, 70.5, 71.0], move_to=lambda x: None, grab=lambda n: lit, sleep=lambda t: None)
+    path = s.save_scan(str(tmp_path))[0]
+    sc = load_scan_csv(path)
+    assert sc['x'] == [70.0, 70.5, 71.0]
+    assert len(sc['delta_um']) == 3
+    assert sc['summary']['n'] == 3.0
+    assert sc['summary']['in_tol'] is True
+    assert sc['summary']['tol_um'] == 50.0
+    assert isinstance(sc['summary']['verdict'], str)
+
+
+def test_load_scan_csv_old_format(tmp_path):
+    '''Files saved before tol_um was added (e.g. focus_scan_20261208_165315.csv).'''
+    from im_classes.FocusSession import load_scan_csv
+    p = tmp_path / 'focus_scan_old.csv'
+    p.write_text('x_mm;d_mm;delta_um;resid_px;n_valid;time;note\r\n'
+                 '77.0000;21.0371;4.3;0.221;54;16:52:14;\r\n'
+                 '78.0000;21.0404;7.6;0.244;54;16:52:16;\r\n\r\n'
+                 'n;2\r\nR;0.0033\r\nin_tol;True\r\nverdict;в допуске\r\nd0_mm;21.03\r\n', encoding='utf-8')
+    sc = load_scan_csv(str(p))
+    assert sc['x'] == [77.0, 78.0] and sc['delta_um'] == [4.3, 7.6]
+    assert sc['summary']['d0_mm'] == 21.03 and 'tol_um' not in sc['summary']
+
+
+def test_load_scan_csv_rejects_other_files(tmp_path):
+    from im_classes.FocusSession import load_scan_csv
+    p = tmp_path / 'x.csv'
+    p.write_text('a;b\n1;2\n', encoding='utf-8')
+    with pytest.raises(ValueError):
+        load_scan_csv(str(p))

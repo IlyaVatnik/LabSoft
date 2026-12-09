@@ -16,12 +16,6 @@
     <height>600</height>
    </size>
   </property>
-  <property name="maximumSize">
-   <size>
-    <width>800</width>
-    <height>600</height>
-   </size>
-  </property>
   <property name="acceptDrops">
    <bool>false</bool>
   </property>
@@ -148,15 +142,15 @@
      </property>
     </widget>
    </widget>
-   <widget class="QGroupBox" name="ParametersBox">
-    <property name="geometry">
-     <rect>
-      <x>10</x>
-      <y>300</y>
-      <width>221</width>
-      <height>161</height>
-     </rect>
-    </property>
+    <widget class="QGroupBox" name="ParametersBox">
+     <property name="geometry">
+      <rect>
+       <x>10</x>
+       <y>330</y>
+       <width>221</width>
+       <height>161</height>
+      </rect>
+     </property>
     <property name="title">
      <string>Parameters</string>
     </property>
@@ -322,11 +316,22 @@
        </widget>
       </item>
       <item row="4" column="1">
-       <widget class="QPushButton" name="startButton">
-        <property name="text">
-         <string>Start/stop</string>
-        </property>
-       </widget>
+       <layout class="QHBoxLayout" name="startPauseLayout">
+        <item>
+         <widget class="QPushButton" name="startButton">
+          <property name="text">
+           <string>Start</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="pauseButton">
+          <property name="text">
+           <string>Pause</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
       </item>
      </layout>
     </widget>
@@ -492,14 +497,20 @@
          <item>
           <widget class="QPushButton" name="toggleShutterButton">
            <property name="text">
-            <string>Toggle shutter</string>
+            <string>Shutter</string>
            </property>
           </widget>
          </item>
          <item>
-          <widget class="QPushButton" name="startAnnealButton">
+          <widget class="QPushButton" name="laserButton">
+           <property name="toolTip">
+            <string>Включить/выключить лазер (мощность — Laser power)</string>
+           </property>
            <property name="text">
-            <string>Start</string>
+            <string>Laser ON</string>
+           </property>
+           <property name="checkable">
+            <bool>true</bool>
            </property>
           </widget>
          </item>
@@ -517,7 +528,7 @@
         </layout>
        </item>
        <item>
-        <layout class="QVBoxLayout" name="verticalLayout_2">
+        <layout class="QHBoxLayout" name="verticalLayout_2">
          <item>
           <widget class="QSpinBox" name="Anneal_number">
            <property name="value">
@@ -525,9 +536,32 @@
            </property>
           </widget>
          </item>
+         <item>
+          <widget class="QPushButton" name="startAnnealButton">
+           <property name="text">
+            <string>Start</string>
+           </property>
+          </widget>
+         </item>
         </layout>
        </item>
       </layout>
+     </widget>
+     <widget class="QCheckBox" name="focusCheckBox">
+      <property name="geometry">
+       <rect>
+        <x>325</x>
+        <y>336</y>
+        <width>205</width>
+        <height>20</height>
+       </rect>
+      </property>
+      <property name="toolTip">
+       <string>Перед выстрелами в каждой точке измерять фокус (вкладка «Фокус»)</string>
+      </property>
+      <property name="text">
+       <string>Проверять фокус при прожиге</string>
+      </property>
      </widget>
      <widget class="QWidget" name="formLayoutWidget_3">
       <property name="geometry">
@@ -969,14 +1003,616 @@ p, li { white-space: pre-wrap; }
       </property>
      </widget>
     </widget>
+    <widget class="QWidget" name="focusTab">
+     <attribute name="title">
+      <string>Фокус</string>
+     </attribute>
+     <widget class="QGroupBox" name="focusCameraBox">
+      <property name="geometry">
+       <rect>
+        <x>5</x>
+        <y>0</y>
+        <width>225</width>
+        <height>48</height>
+       </rect>
+      </property>
+      <property name="title">
+       <string>Камера</string>
+      </property>
+      <widget class="QWidget" name="focusCameraLayoutWidget">
+       <property name="geometry">
+        <rect>
+         <x>8</x>
+         <y>16</y>
+         <width>212</width>
+         <height>28</height>
+        </rect>
+       </property>
+       <layout class="QHBoxLayout" name="focusCameraLayout">
+        <item>
+         <widget class="QLabel" name="focusCamLabel">
+          <property name="text">
+           <string>Камера №</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QSpinBox" name="camIndexBox">
+          <property name="toolTip">
+           <string>−1 — кадры из папки saves/microscope</string>
+          </property>
+          <property name="minimum">
+           <number>-1</number>
+          </property>
+          <property name="maximum">
+           <number>9</number>
+          </property>
+          <property name="singleStep">
+           <number>1</number>
+          </property>
+          <property name="value">
+           <number>0</number>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="camConnectButton">
+          <property name="text">
+           <string>Подключить</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </widget>
+     <widget class="QGroupBox" name="focusParamsBox">
+      <property name="geometry">
+       <rect>
+        <x>5</x>
+        <y>50</y>
+        <width>225</width>
+        <height>184</height>
+       </rect>
+      </property>
+      <property name="title">
+       <string>Параметры</string>
+      </property>
+      <widget class="QWidget" name="focusParamsLayoutWidget">
+       <property name="geometry">
+        <rect>
+         <x>8</x>
+         <y>16</y>
+         <width>212</width>
+         <height>164</height>
+        </rect>
+       </property>
+       <layout class="QFormLayout" name="focusParamsLayout">
+        <property name="verticalSpacing">
+         <number>2</number>
+        </property>
+        <item row="0" column="0">
+         <widget class="QLabel" name="fiberDiamBoxLabel">
+          <property name="text">
+           <string>Диаметр волокна, мкм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="1">
+         <widget class="QDoubleSpinBox" name="fiberDiamBox">
+          <property name="decimals">
+           <number>1</number>
+          </property>
+          <property name="minimum">
+           <double>10.0</double>
+          </property>
+          <property name="maximum">
+           <double>1000.0</double>
+          </property>
+          <property name="singleStep">
+           <double>1.0</double>
+          </property>
+          <property name="value">
+           <double>125.0</double>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="0">
+         <widget class="QLabel" name="bflBoxLabel">
+          <property name="text">
+           <string>Задний отрезок f, мм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QDoubleSpinBox" name="bflBox">
+          <property name="toolTip">
+           <string>От плоской поверхности линзы</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>1.0</double>
+          </property>
+          <property name="maximum">
+           <double>300.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.05</double>
+          </property>
+          <property name="value">
+           <double>22.1</double>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="0">
+         <widget class="QLabel" name="lensOffsetBoxLabel">
+          <property name="text">
+           <string>Утопление линзы s, мм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <widget class="QDoubleSpinBox" name="lensOffsetBox">
+          <property name="toolTip">
+           <string>От гладкой стороны оправы до плоской поверхности линзы</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>-50.0</double>
+          </property>
+          <property name="maximum">
+           <double>50.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.05</double>
+          </property>
+          <property name="value">
+           <double>1.7</double>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="0">
+         <widget class="QLabel" name="focusTolBoxLabel">
+          <property name="text">
+           <string>Допуск, мкм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="1">
+         <widget class="QSpinBox" name="focusTolBox">
+          <property name="minimum">
+           <number>1</number>
+          </property>
+          <property name="maximum">
+           <number>5000</number>
+          </property>
+          <property name="singleStep">
+           <number>5</number>
+          </property>
+          <property name="value">
+           <number>50</number>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="0">
+         <widget class="QLabel" name="scanStepBoxLabel">
+          <property name="text">
+           <string>Шаг прогона, мм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="1">
+         <widget class="QDoubleSpinBox" name="scanStepBox">
+          <property name="toolTip">
+           <string>Прогон от Start до Stop предварительного отжига</string>
+          </property>
+          <property name="decimals">
+           <number>3</number>
+          </property>
+          <property name="minimum">
+           <double>0.001</double>
+          </property>
+          <property name="maximum">
+           <double>100.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.1</double>
+          </property>
+          <property name="value">
+           <double>0.5</double>
+          </property>
+         </widget>
+        </item>
+        <item row="5" column="0">
+         <widget class="QLabel" name="settleBoxLabel">
+          <property name="text">
+           <string>Пауза, с</string>
+          </property>
+         </widget>
+        </item>
+        <item row="5" column="1">
+         <widget class="QDoubleSpinBox" name="settleBox">
+          <property name="toolTip">
+           <string>Успокоение подвижки после перемещения</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>0.0</double>
+          </property>
+          <property name="maximum">
+           <double>30.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.1</double>
+          </property>
+          <property name="value">
+           <double>0.5</double>
+          </property>
+         </widget>
+        </item>
+        <item row="6" column="0">
+         <widget class="QLabel" name="nAvgBoxLabel">
+          <property name="text">
+           <string>Кадров</string>
+          </property>
+         </widget>
+        </item>
+        <item row="6" column="1">
+         <widget class="QSpinBox" name="nAvgBox">
+          <property name="toolTip">
+           <string>Усреднение кадров на одно измерение</string>
+          </property>
+          <property name="minimum">
+           <number>1</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+          <property name="singleStep">
+           <number>1</number>
+          </property>
+          <property name="value">
+           <number>5</number>
+          </property>
+         </widget>
+        </item>
+        <item row="7" column="0">
+         <widget class="QLabel" name="glowTestPosBoxLabel">
+          <property name="text">
+           <string>Тестовая точка, мм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="7" column="1">
+         <widget class="QDoubleSpinBox" name="glowTestPosBox">
+          <property name="toolTip">
+           <string>Координата подвижки для свечения, вне рабочей зоны</string>
+          </property>
+          <property name="decimals">
+           <number>3</number>
+          </property>
+          <property name="minimum">
+           <double>-1000.0</double>
+          </property>
+          <property name="maximum">
+           <double>1000.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.5</double>
+          </property>
+          <property name="value">
+           <double>0.0</double>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </widget>
+     <widget class="QGroupBox" name="focusControlBox">
+      <property name="geometry">
+       <rect>
+        <x>5</x>
+        <y>236</y>
+        <width>225</width>
+        <height>166</height>
+       </rect>
+      </property>
+      <property name="title">
+       <string>Управление</string>
+      </property>
+      <widget class="QWidget" name="focusControlLayoutWidget">
+       <property name="geometry">
+        <rect>
+         <x>8</x>
+         <y>16</y>
+         <width>212</width>
+         <height>146</height>
+        </rect>
+       </property>
+       <layout class="QGridLayout" name="focusControlLayout">
+        <item row="0" column="0">
+         <widget class="QPushButton" name="calibFiberButton">
+          <property name="toolTip">
+           <string>Сравнить масштаб по ширине волокна и по выступам</string>
+          </property>
+          <property name="text">
+           <string>Масштаб по волокну</string>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="1">
+         <widget class="QPushButton" name="calibLensButton">
+          <property name="toolTip">
+           <string>Калибровка масштаба сдвигом линзы микроподвижкой</string>
+          </property>
+          <property name="text">
+           <string>Сдвиг линзы 5 мм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="0">
+         <widget class="QPushButton" name="fixFocusButton">
+          <property name="toolTip">
+           <string>d0 = текущее расстояние</string>
+          </property>
+          <property name="text">
+           <string>Зафиксировать</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QPushButton" name="focusAlignButton">
+          <property name="toolTip">
+           <string>Непрерывное измерение δ</string>
+          </property>
+          <property name="text">
+           <string>Юстировка</string>
+          </property>
+          <property name="checkable">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="0">
+         <widget class="QPushButton" name="focusScanButton">
+          <property name="toolTip">
+           <string>Прогон от Start до Stop с шагом</string>
+          </property>
+          <property name="text">
+           <string>Прогон</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <widget class="QPushButton" name="focusSaveButton">
+          <property name="toolTip">
+           <string>CSV прогона и кадр худшей точки</string>
+          </property>
+          <property name="text">
+           <string>Сохранить</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="0">
+         <widget class="QPushButton" name="focusGlowButton">
+          <property name="toolTip">
+           <string>Подсветка выключена, лазер включён: максимизировать G</string>
+          </property>
+          <property name="text">
+           <string>Свечение</string>
+          </property>
+          <property name="checkable">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="1">
+         <widget class="QPushButton" name="fixGlowFocusButton">
+          <property name="toolTip">
+           <string>После включения подсветки: d0 = текущее расстояние</string>
+          </property>
+          <property name="text">
+           <string>Фокус по свечению</string>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="0">
+         <widget class="QPushButton" name="focusFullFrameButton">
+          <property name="toolTip">
+           <string>Отдельное окно с кадром (размер окна можно менять)</string>
+          </property>
+          <property name="text">
+           <string>Полный кадр</string>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="1">
+         <widget class="QPushButton" name="focusSnapshotButton">
+          <property name="toolTip">
+           <string>Сохранить текущий кадр без разметки в saves/microscope</string>
+          </property>
+          <property name="text">
+           <string>Снимок</string>
+          </property>
+         </widget>
+        </item>
+        <item row="5" column="0" colspan="2">
+         <widget class="QPushButton" name="focusOpenScanButton">
+          <property name="toolTip">
+           <string>Открыть сохранённые прогоны (CSV) — можно несколько сразу для сравнения</string>
+          </property>
+          <property name="text">
+           <string>Открыть прогон (CSV)…</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </widget>
+     <widget class="QTabWidget" name="focusViewTabs">
+      <property name="geometry">
+       <rect>
+        <x>235</x>
+        <y>0</y>
+        <width>300</width>
+        <height>262</height>
+       </rect>
+      </property>
+      <property name="currentIndex">
+       <number>0</number>
+      </property>
+      <widget class="QWidget" name="focusPreviewPage">
+       <attribute name="title">
+        <string>Кадр</string>
+       </attribute>
+       <widget class="QLabel" name="focusPreviewView">
+        <property name="geometry">
+         <rect>
+          <x>2</x>
+          <y>2</y>
+          <width>292</width>
+          <height>232</height>
+         </rect>
+        </property>
+        <property name="styleSheet">
+         <string>background-color: black; color: gray;</string>
+        </property>
+        <property name="text">
+         <string>нет кадра</string>
+        </property>
+        <property name="alignment">
+         <set>Qt::AlignCenter</set>
+        </property>
+       </widget>
+      </widget>
+      <widget class="QWidget" name="focusPlotPage">
+       <attribute name="title">
+        <string>График</string>
+       </attribute>
+       <widget class="QWidget" name="focusPlotView">
+        <property name="geometry">
+         <rect>
+          <x>0</x>
+          <y>0</y>
+          <width>294</width>
+          <height>236</height>
+         </rect>
+        </property>
+       </widget>
+      </widget>
+     </widget>
+     <widget class="QLabel" name="focusDeltaLabel">
+      <property name="geometry">
+       <rect>
+        <x>235</x>
+        <y>264</y>
+        <width>300</width>
+        <height>22</height>
+       </rect>
+      </property>
+      <property name="font">
+       <font>
+        <pointsize>11</pointsize>
+        <weight>75</weight>
+        <bold>true</bold>
+       </font>
+      </property>
+      <property name="text">
+       <string>δ = —</string>
+      </property>
+     </widget>
+     <widget class="QLabel" name="focusAbsLabel">
+      <property name="geometry">
+       <rect>
+        <x>235</x>
+        <y>286</y>
+        <width>300</width>
+        <height>16</height>
+       </rect>
+      </property>
+      <property name="font">
+       <font>
+        <pointsize>8</pointsize>
+       </font>
+      </property>
+      <property name="text">
+       <string>d = —</string>
+      </property>
+     </widget>
+     <widget class="QLabel" name="focusScaleLabel">
+      <property name="geometry">
+       <rect>
+        <x>235</x>
+        <y>302</y>
+        <width>300</width>
+        <height>28</height>
+       </rect>
+      </property>
+      <property name="font">
+       <font>
+        <pointsize>8</pointsize>
+       </font>
+      </property>
+      <property name="text">
+       <string>масштаб: —</string>
+      </property>
+      <property name="wordWrap">
+       <bool>true</bool>
+      </property>
+     </widget>
+     <widget class="QLabel" name="focusGlowLabel">
+      <property name="geometry">
+       <rect>
+        <x>235</x>
+        <y>330</y>
+        <width>300</width>
+        <height>16</height>
+       </rect>
+      </property>
+      <property name="font">
+       <font>
+        <pointsize>8</pointsize>
+       </font>
+      </property>
+      <property name="text">
+       <string></string>
+      </property>
+     </widget>
+     <widget class="QLabel" name="focusVerdictLabel">
+      <property name="geometry">
+       <rect>
+        <x>235</x>
+        <y>346</y>
+        <width>300</width>
+        <height>28</height>
+       </rect>
+      </property>
+      <property name="font">
+       <font>
+        <pointsize>8</pointsize>
+       </font>
+      </property>
+      <property name="text">
+       <string></string>
+      </property>
+      <property name="wordWrap">
+       <bool>true</bool>
+      </property>
+     </widget>
+    </widget>
    </widget>
    <widget class="QGroupBox" name="StagesConrtolBox">
     <property name="geometry">
      <rect>
-      <x>10</x>
-      <y>180</y>
-      <width>221</width>
-      <height>121</height>
+       <x>10</x>
+       <y>180</y>
+       <width>221</width>
+       <height>150</height>
      </rect>
     </property>
     <property name="title">
@@ -988,7 +1624,7 @@ p, li { white-space: pre-wrap; }
        <x>10</x>
        <y>20</y>
        <width>211</width>
-       <height>100</height>
+       <height>128</height>
       </rect>
      </property>
      <layout class="QGridLayout" name="StagesLayout">
@@ -1005,9 +1641,19 @@ p, li { white-space: pre-wrap; }
       <item row="2" column="0">
        <widget class="QPushButton" name="MoveStagesButton">
         <property name="text">
-         <string>Move stages</string>
+         <string>Move by</string>
         </property>
        </widget>
+      </item>
+      <item row="3" column="0">
+       <widget class="QPushButton" name="MoveToStagesButton">
+        <property name="text">
+         <string>Move to</string>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="1">
+       <widget class="QLineEdit" name="MoveToStagesField"/>
       </item>
       <item row="1" column="0" colspan="2">
        <widget class="QPushButton" name="StagesToHomeButton">

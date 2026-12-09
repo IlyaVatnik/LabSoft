@@ -9,7 +9,8 @@ from scipy.interpolate import interp1d
 import json
 
 from im_classes.CustomTable import CustomTable
-from common.Common import Worker, CommonClass
+from im_classes.FocusController import FocusController
+from common.Common import Worker, CommonClass, resource_path
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT as NavigationToolbar
 import matplotlib.pyplot as plt
@@ -17,9 +18,19 @@ import matplotlib.pyplot as plt
 from ui import IM as ui
 from PyQt5.QtWidgets import QFileDialog
 from PyQt5.QtWidgets import QTableWidgetItem
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtWidgets, QtGui
 
 DEBUG = False
+
+
+def _format_duration(seconds):
+    '''Format a number of seconds as H:MM:SS (or M:SS) for the log.'''
+    seconds = int(round(max(0, seconds)))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}:{m:02d}:{s:02d}"
+    return f"{m}:{s:02d}"
 
 
 _version_ = '2.5'
@@ -38,6 +49,9 @@ class MplCanvas(FigureCanvasQTAgg):
 
 class MainApp(CommonClass, ui.Ui_MainWindow):
 
+    # laser state for the GUI: (is_on, message, is_error); emitted from any thread
+    laserStateChanged = QtCore.pyqtSignal(bool, str, bool)
+
     def __init__(self):
         ''''Class initialization'''
 
@@ -54,8 +68,16 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         ui.Ui_MainWindow.__init__(self)
         self.setupUi(self)
         self.setWindowTitle("ImpulseMaker V. "+_version_+', date  ' + _date_)
+        self.setWindowIcon(QtGui.QIcon(resource_path('assets/impulsemaker.ico')))
         self.isNotStarted = threading.Event()
         self.isNotStarted.set()
+        self.laserIsOn = False
+        # progress of the current modification (None when not started/resumed),
+        # kept between a "Pause" and the next "Resume" so the process continues
+        self._process_state = None
+        # True when the running process is being paused (keeps the progress),
+        # False means a "Stop" (discards the progress)
+        self._pauseRequested = False
 
         self.tableWidget = CustomTable(self.tab)
         self.setupButtons()
@@ -83,6 +105,18 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.corCanvas = MplCanvas(self, dpi=70)
         corLayout = QtWidgets.QGridLayout(self.correctionView)
         corLayout.addWidget(self.corCanvas)
+
+        # "Фокус" tab: lens-fiber focus control with the USB microscope
+        self.focusCanvas = MplCanvas(self, dpi=70)
+        focusLayout = QtWidgets.QGridLayout(self.focusPlotView)
+        focusLayout.setContentsMargins(0, 0, 0, 0)
+        focusLayout.addWidget(self.focusCanvas)
+        self.focus = FocusController(self, self.focusCanvas,
+                                     config_path='focus_config.json')
+
+        # resizable window: the tabs and the log grow, the left column stays
+        self._baseGeometry = {w: w.geometry() for w in (self.tabWidget, self.LogBox, self.LogField)}
+        self.resize(1100, 780)
 
         # define interpolation scipy objects for calibration R_eff<->N_shots
         self.N_to_dR = None
@@ -123,12 +157,47 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                     N_data.append(n)
                     dR_data.append(dR)
 
+                x_data = np.asarray(x_data, dtype=float)
+                N_data = np.asarray(N_data, dtype=float)
+                dR_data = np.asarray(dR_data, dtype=float)
+
                 self.canvas.axes.cla()  # Clear the canvas.
                 self.canvas.axes_2.cla()  # Clear the canvas.
-                self.canvas.axes.plot(x_data, N_data, 'r')
+
+                # A single-pass file has x sorted (increasing or decreasing) and
+                # is drawn as a line. A multi-pass plan (e.g. SNAP plans) sweeps
+                # the same region several times, so x jumps back at every pass
+                # start; drawing it row by row would smear into a triangle. For
+                # such files we sum the shots of all passes at each position.
+                diffs = np.diff(x_data)
+                monotonic = (np.all(diffs >= -1e-9) or
+                             np.all(diffs <= 1e-9))
+
+                if monotonic:
+                    self.canvas.axes.plot(x_data, N_data, 'r')
+                    self.canvas.axes_2.plot(x_data, dR_data, 'b')
+                    n_label = '$N_{shots}$'
+                else:
+                    order = np.argsort(x_data)
+                    xs = x_data[order]
+                    ns = N_data[order]
+                    ds = dR_data[order]
+                    n_bins = int(np.clip(len(xs) // 4, 20, 400))
+                    edges = np.linspace(xs[0], xs[-1], n_bins + 1)
+                    centers = 0.5 * (edges[:-1] + edges[1:])
+                    shots, _ = np.histogram(xs, bins=edges, weights=ns)
+                    d_sum, _ = np.histogram(xs, bins=edges, weights=ds)
+                    d_cnt, _ = np.histogram(xs, bins=edges)
+                    mean_dR = np.divide(d_sum, d_cnt, out=np.zeros(n_bins),
+                                        where=d_cnt > 0)
+                    self.canvas.axes.step(centers, shots, where='mid',
+                                          color='r')
+                    self.canvas.axes_2.step(centers, mean_dR, where='mid',
+                                            color='b')
+                    n_label = '$\\Sigma N_{shots}$'
+
                 self.canvas.axes.set_xlabel('x')
-                self.canvas.axes.set_ylabel('$N_{shots}$', color='r')
-                self.canvas.axes_2.plot(x_data, dR_data, 'b')
+                self.canvas.axes.set_ylabel(n_label, color='r')
                 self.canvas.axes_2.set_ylabel('$dR$', color='b')
 
                 # Trigger the canvas to update and redraw.
@@ -144,6 +213,8 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.StagesConrtolBox.setEnabled(blk)
         self.ParametersBox.setEnabled(blk)
         self.annealBox.setEnabled(blk)
+        if hasattr(self, 'focus'):
+            self.focus.block(flag)
 
     def startBlock(self, flag):
         self.interfaceBlock(flag)
@@ -154,8 +225,12 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.openSpinBox.setEnabled(blk)
         self.periodSpinBox.setEnabled(blk)
         self.saveButton.setEnabled(blk)
-        if (flag == False):
-            self.startButton.setEnabled(True)
+        # Start/Stop and Pause/Resume controls
+        paused = (not flag) and (self._process_state is not None)
+        self.startButton.setEnabled(True)
+        self.startButton.setText("Start" if (not flag and not paused) else "Stop")
+        self.pauseButton.setEnabled(flag or paused)
+        self.pauseButton.setText("Resume" if paused else "Pause")
 
     def setupButtons(self):
         '''Connect all buttons to their functions'''
@@ -169,11 +244,17 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             lambda: self.runThread(self.stagesToHomeClicked))
         self.MoveStagesButton.clicked.connect(
             lambda: self.runThread(self.moveStagesClicked))
+        self.MoveToStagesButton.clicked.connect(
+            lambda: self.runThread(self.moveStagesToClicked))
         self.startButton.clicked.connect(self.startClicked)
+        self.pauseButton.clicked.connect(self.pauseClicked)
+        self.pauseButton.setEnabled(False)  # nothing to pause until the process runs
         self.fileButton.clicked.connect(self.fileClicked)
         self.startAnnealButton.clicked.connect(
             lambda: self.runThread(self.startAnneal))
         self.toggleShutterButton.clicked.connect(self.toggleShutter)
+        self.laserButton.toggled.connect(self.laserToggled)
+        self.laserStateChanged.connect(self.onLaserState)
         self.saveButton.clicked.connect(self.saveConfig)
         self.tableWidget.cellChanged.connect(self.cellChangeHandler)
         self.tabWidget.currentChanged.connect(self.update_plot)
@@ -343,7 +424,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             self.Motor.set_velocity_parameters(
                 0, 10, self.annealSpeedBox.value())
 
-            self.Laser.setOn()
+            self.laserOn()
             self.logText("Heating laser...")
             time.sleep(10)
             self.logText("Starting to burn")
@@ -360,12 +441,12 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 self.Motor.set_velocity_parameters(
                     0, 10, self.annealSpeedBox.value())
 
-            self.Laser.setOff()
+            self.laserOff()
             self.logText("Anneal finished")
             self.interfaceBlock(False)
         except:
             try:
-                self.Laser.setOff()
+                self.laserOff()
             except:
                 pass
             self.logWarningText("Process failed: " + str(sys.exc_info()[1]))
@@ -426,72 +507,205 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             Tperiod = self.periodSpinBox.value()
             self.isNotStarted.clear()
 
+            # predicted processing time of every step: laser shots plus the pause
+            # taken at the points where the processing direction changes
+            step_durations = []
+            for t in table:
+                dt = t[1] * Tperiod / 1000 if t[1] > 0 else 0
+                if t[2]:
+                    dt += 1.5
+                step_durations.append(dt)
+            total_steps = len(table)
+
+            # Resume a previously stopped modification if neither the points
+            # table nor the process parameters have been changed since then.
+            params_sig = (self.comboBox_proccesing_type.currentText(),
+                          power, Topen, Tperiod)
+            resume = self._process_state
+            if (resume is not None and resume.get('params') == params_sig
+                    and resume.get('table') == table
+                    and 0 <= resume.get('step', 0) < total_steps):
+                start_step = resume['step']
+                start_shots = resume['shots_done']
+            else:
+                start_step, start_shots = 0, 0
+            if start_step > 0 or start_shots > 0:
+                self.logText("Resuming modification from step %d of %d, %d shot(s) already done at this point"
+                             % (start_step + 1, total_steps, start_shots))
+            self._process_state = {'params': params_sig, 'table': table,
+                                   'step': start_step, 'shots_done': start_shots}
+
             self.Laser.setMode('MANCLOSED')
             self.Laser.setPower(power)
 
             self.Shutter.setMode(1)
             if self.Shutter.getToggle() == "1":
                 self.Shutter.setToggle()
-            self.Laser.setOn()
+            self.laserOn()
             self.logText("Heating laser")
 
             self.isNotStarted.wait(self.timeToHeat)
             if self.isNotStarted.isSet():
-                self.Laser.setOff()
-                self.logWarningText("Interrupted")
-                self.startBlock(False)
-                self.startButton.setEnabled(True)
+                self._abortProcess("interrupted during heating")
                 return
             self.logText("Laser heated. Starting process")
+            initial_remaining = sum(step_durations[start_step:])
+            if start_step < total_steps:
+                initial_remaining -= start_shots * Tperiod / 1000
+            self.logText("Estimated remaining time: " + _format_duration(initial_remaining))
 
+            focus_checked = set()
+            overhead_accum = 0.0
+            steps_done_run = 0
             for ind, t in enumerate(table):
 
+                if ind < start_step:
+                    continue
+
                 if self.isNotStarted.isSet():
-                    self.Laser.setOff()
-                    self.logWarningText("Interrupted")
-                    self.startBlock(False)
+                    self._abortProcess()
                     return
 
-                self.logText("Step "+str(ind)+" of " + str(len(table))+". Processing coordinate "
-                             + str(t[0]) + " with " + str(t[1]) + " times")
+                shots_done = start_shots if ind == start_step else 0
+                shots_left = max(0, t[1] - shots_done)
+
+                remaining_planned = shots_left * Tperiod / 1000
+                if t[2]:
+                    remaining_planned += 1.5
+                remaining_planned += sum(step_durations[ind + 1:])
+                overhead_per_step = overhead_accum / steps_done_run if steps_done_run else 0
+                eta = remaining_planned + overhead_per_step * (total_steps - ind)
+
+                self.logText("Step "+str(ind)+" of " + str(total_steps)+". Processing coordinate "
+                             + str(t[0]) + " with " + str(shots_left) + " shot(s) left. Estimated time remaining: "
+                             + _format_duration(eta))
+                step_start = time.time()
                 self.Motor.move_to(t[0], True)
-                if t[1] > 0:
-                    self.shutUp(t[1], Topen, Tperiod - Topen)
+                if t[1] > shots_done and round(t[0], 4) not in focus_checked:
+                    # optional focus check (tab "Фокус"), once per coordinate
+                    focus_checked.add(round(t[0], 4))
+                    if not self.focus.check_point(t[0]):
+                        self.laserOff()
+                        self.logWarningText("Interrupted by the focus check. "
+                                            "Progress kept, press Resume after fixing the focus")
+                        self.isNotStarted.set()
+                        self._pauseRequested = False
+                        self.startBlock(False)
+                        return
+                if t[1] > shots_done:
+                    self.Shutter.setMode(4)
+                    self.Shutter.setRepeat(1)
+                    self.Shutter.setOpenTime(Topen)
+                    self.Shutter.setCloseTime(Tperiod - Topen)
+                    shots_t0 = time.time()
+                    for shot in range(shots_done, t[1]):
+                        if self.isNotStarted.isSet():
+                            self._abortProcess()
+                            return
+                        self.Shutter.setToggle()
+                        # keep the requested period regardless of the serial
+                        # command latency, so the shot rate stays accurate
+                        delay = (shots_t0 + (shot - shots_done + 1) * Tperiod / 1000) - time.time()
+                        if delay > 0:
+                            time.sleep(delay)
+                        # remember the progress so the next Start continues here
+                        self._process_state['step'] = ind
+                        self._process_state['shots_done'] = shot + 1
                 if t[2]:  # in points where direction of processing changes
                     time.sleep(1.5)
 
-            self.Laser.setOff()
+                # this point is fully processed; advance the resume marker
+                self._process_state['step'] = ind + 1
+                self._process_state['shots_done'] = 0
+                planned_this_step = shots_left * Tperiod / 1000
+                if t[2]:
+                    planned_this_step += 1.5
+                overhead_accum += (time.time() - step_start) - planned_this_step
+                steps_done_run += 1
+
+            self.laserOff()
             self.logText("Completed")
+            self._process_state = None
+            self._pauseRequested = False
             self.isNotStarted.set()
             self.startBlock(False)
         except AttributeError:
             self.logWarningText("Looks like there are empty values" +
                                 "in coordinates list. Process stopped.")
-            self.Laser.setOff()
-            self.interfaceBlock(False)
+            self.laserOff()
+            self._pauseRequested = False
             self.isNotStarted.set()
+            self.startBlock(False)
         except:
             self.logWarningText("Process failed: " + str(sys.exc_info()[1]))
+            self._pauseRequested = False
             self.isNotStarted.set()
             self.startBlock(False)
             try:
-                self.Laser.setOff()
+                self.laserOff()
             except:
                 pass
         #
 
     def startClicked(self):
+        '''"Start/Stop": start a fresh modification, or stop/discard the current one.'''
         try:
-            if self.isNotStarted.isSet() == False:
+            if not self.isNotStarted.isSet():
+                # running -> Stop: discard the progress
+                self._pauseRequested = False
                 self.isNotStarted.set()
                 self.startButton.setEnabled(False)
+                self.pauseButton.setEnabled(False)
                 return
 
-            else:
+            if self._process_state is not None:
+                # paused -> Stop: discard the kept progress
+                self._process_state = None
+                self._pauseRequested = False
+                self.startBlock(False)
+                return
+
+            # idle -> Start a fresh process
+            self._pauseRequested = False
+            self.startButton.setEnabled(False)
+            self.pauseButton.setEnabled(False)
+            worker = Worker(self.start)
+            self.threadpool.start(worker)
+        except:
+            self.logWarningText(str(sys.exc_info()[1]))
+
+    def pauseClicked(self):
+        '''"Pause/Resume": pause keeping the progress, or resume a paused process.'''
+        try:
+            if not self.isNotStarted.isSet():
+                # running -> Pause: keep the progress, stop after the current shot
+                self._pauseRequested = True
+                self.isNotStarted.set()
+                self.startButton.setEnabled(False)
+                self.pauseButton.setEnabled(False)
+                return
+
+            if self._process_state is not None:
+                # paused -> Resume
+                self._pauseRequested = False
+                self.startButton.setEnabled(False)
+                self.pauseButton.setEnabled(False)
                 worker = Worker(self.start)
                 self.threadpool.start(worker)
         except:
             self.logWarningText(str(sys.exc_info()[1]))
+
+    def _abortProcess(self, reason=""):
+        '''Stop the process on an interrupt, keeping the progress only on Pause.'''
+        self.laserOff()
+        suffix = (": " + reason) if reason else ""
+        if self._pauseRequested:
+            self.logWarningText("Paused" + suffix + ". Press Resume to continue")
+        else:
+            self.logWarningText("Stopped" + suffix + ". Progress discarded")
+            self._process_state = None
+        self._pauseRequested = False
+        self.startBlock(False)
 
     def cellChangeHandler(self, row, collumn):
         try:
@@ -724,7 +938,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 conversionFile['laser_power'], conversionFile['open_time']))
             plt.plot(dRtable[:, 0], dRtable[:, 1], 'o')
             plt.xlabel('$N_{shots}$')
-            plt.ylabel('$\Delta R_{eff}$, nm')
+            plt.ylabel(r'$\Delta R_{eff}$, nm')
             self.logText("Calibration successfully set")
             self.N_to_dR = interp1d(
                 dRtable[:, 0], dRtable[:, 1], fill_value='extrapolate')
@@ -783,6 +997,89 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         #     self.logText("Conversion succeed")
         # except:
         #     self.logWarningText(f'Conversion failed: {str(sys.exc_info()[1])}')
+
+    def laserOn(self):
+        '''Switch the laser on (any thread) and report the state to the GUI.'''
+        self.Laser.setOn()
+        self.laserIsOn = True
+        self.laserStateChanged.emit(True, '', False)
+
+    def laserOff(self):
+        '''Switch the laser off (any thread) and report the state to the GUI.'''
+        self.Laser.setOff()
+        self.laserIsOn = False
+        self.laserStateChanged.emit(False, '', False)
+
+    def laserToggled(self, on):
+        '''"Laser ON" button: power from the "Laser power" field of the anneal box.'''
+        self.laserButton.setEnabled(False)
+        power = self.annealPowerBox.value()
+
+        def job():
+            try:
+                if on:
+                    self.Laser.setMode('MANCLOSED')
+                    self.Laser.setPower(power)
+                    self.laserOn()
+                    self.laserStateChanged.emit(True, 'Laser on, power %.1f %%' % power, False)
+                else:
+                    self.laserOff()
+                    self.laserStateChanged.emit(False, 'Laser off', False)
+            except Exception:
+                msg = str(sys.exc_info()[1])
+                if on:
+                    self.laserStateChanged.emit(self.laserIsOn, 'Laser was not switched on: ' + msg, True)
+                else:
+                    self.laserStateChanged.emit(self.laserIsOn,
+                                                'Laser was not switched off: ' + msg +
+                                                '. TURN THE LASER OFF MANUALLY', True)
+        self.runThread(job)
+
+    def onLaserState(self, on, message, error):
+        self.laserButton.blockSignals(True)
+        self.laserButton.setChecked(on)
+        self.laserButton.blockSignals(False)
+        self.laserButton.setText('Laser OFF' if on else 'Laser ON')
+        self.laserButton.setStyleSheet('background-color: #ff6060; font-weight: bold;' if on else '')
+        self.laserButton.setEnabled(True)
+        if message:
+            (self.logWarningText if error else self.logText)(message)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, '_baseGeometry'):
+            return
+        # geometry in IM.ui is drawn for the 800x600 window
+        dw = max(0, self.width() - 800)
+        dh = max(0, self.height() - 600)
+        dh_log = dh // 4
+        dh_tab = dh - dh_log
+        g = self._baseGeometry
+        t = g[self.tabWidget]
+        self.tabWidget.setGeometry(t.x(), t.y(), t.width() + dw, t.height() + dh_tab)
+        # the log box ends at the bottom of the central widget (in IM.ui it was
+        # taller than the space left under the menu and status bars)
+        b = g[self.LogBox]
+        central_h = self.height() - self.menuBar().height()
+        if self.statusBar().isVisible():
+            central_h -= self.statusBar().height()
+        y = b.y() + dh_tab
+        h = max(60, central_h - y - 4)
+        self.LogBox.setGeometry(b.x(), y, b.width() + dw, h)
+        f = g[self.LogField]
+        self.LogField.setGeometry(f.x(), f.y(), b.width() + dw - 2 * f.x(), max(30, h - f.y() - 8))
+
+    def closeEvent(self, event):
+        try:
+            self.focus.shutdown()
+        except Exception:
+            pass
+        if self.laserIsOn:
+            try:
+                self.Laser.setOff()
+            except Exception:
+                pass
+        event.accept()
 
     def __del__(self):  # TODO: change to close event?
         try:

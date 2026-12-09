@@ -6,9 +6,19 @@ echo ============================================
 echo  Building ImpulseMaker
 echo ============================================
 
-python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+echo Regenerating ui\IM.py from ui\IM.ui...
+python -m PyQt5.uic.pyuic "ui\IM.ui" -o "ui\IM.py"
+if errorlevel 1 goto :error
+
+python -m PyInstaller --noconfirm --clean --onefile --console ^
     --name ImpulseMaker ^
+    --icon "assets\impulsemaker.ico" ^
+    --add-data "assets\impulsemaker.ico;assets" ^
     --add-data "libs\thorlabs_apt\APT.dll;libs\thorlabs_apt" ^
+    --collect-submodules instruments ^
+    --hidden-import instruments.thorlabs.sc10 ^
+    --hidden-import xdrlib ^
+    --hidden-import xdrlib3 ^
     ImpulseMaker.py
 
 if errorlevel 1 goto :error

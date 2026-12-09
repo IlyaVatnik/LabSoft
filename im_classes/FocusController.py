@@ -1,0 +1,830 @@
+'''Qt glue of the "Фокус" tab of ImpulseMaker.
+
+All widgets are created in ui/IM.ui (see the ТЗ, table «Виджеты в ui/IM.ui»);
+this class only connects them to FocusSession / GapCamera.
+
+Threading
+---------
+One background loop (started on the main window's QThreadPool) owns the
+camera: preview, alignment, glow and the scan all run in it. The GUI is only
+touched in slots connected to the signals of ``_Signals`` (queued
+connections), never from the loop. Other threads (e.g. ImpulseMaker.start)
+get measurements through ``_call_in_loop``.
+
+Safety: the module never switches the laser or the shutter. The scan is
+refused while burning/annealing runs, while the laser is on or the shutter
+is open.
+'''
+
+import math
+import os
+import queue
+import sys
+import threading
+import time
+import traceback
+
+import numpy as np
+from PyQt5 import QtCore, QtGui, QtWidgets
+
+from common.Common import Worker
+from im_classes import GapMeasure as GM
+from im_classes.FocusSession import FocusSession, load_scan_csv
+
+try:
+    from im_classes.GapCamera import GapCamera, GapCameraError
+except ImportError as exc:  # OpenCV missing: the tab shows the reason
+    GapCamera, GapCameraError = None, RuntimeError
+    _CAMERA_IMPORT_ERROR = str(exc)
+else:
+    _CAMERA_IMPORT_ERROR = None
+
+
+FILES_FOLDER = os.path.join('saves', 'microscope')   # camera index -1: frames from files
+
+
+class _Signals(QtCore.QObject):
+    frame = QtCore.pyqtSignal(object, object, float, object)   # image, MeasureResult, delta, glow
+    log = QtCore.pyqtSignal(str, bool)
+    scanPoint = QtCore.pyqtSignal(object)
+    scanDone = QtCore.pyqtSignal(object)
+    loopStopped = QtCore.pyqtSignal()
+    ask = QtCore.pyqtSignal(str)
+    done = QtCore.pyqtSignal(object)                           # callable to run in the GUI thread
+
+
+class FocusController:
+
+    def __init__(self, main, canvas, config_path='focus_config.json'):
+        self.m = main
+        self.canvas = canvas
+        self.session = FocusSession(config_path=config_path)
+        self.cam = None
+        self.sig = _Signals()
+        self._mode = 'preview'
+        self._running = threading.Event()
+        self._stop_scan = threading.Event()
+        self._cmd = queue.Queue()
+        self._ask_event = threading.Event()
+        self._ask_answer = False
+        self._calib_step = 0
+        self._scan_xy = []
+        self._scan_range = None
+        self._last_plot = 0.0
+        self._last_res = None
+        self._full_view = None
+        self._last_frame = None
+        self._blocked = []
+
+        self.sig.frame.connect(self._on_frame)
+        self.sig.log.connect(self._on_log)
+        self.sig.scanPoint.connect(self._on_scan_point)
+        self.sig.scanDone.connect(self._on_scan_done)
+        self.sig.loopStopped.connect(self._on_loop_stopped)
+        self.sig.ask.connect(self._on_ask)
+        self.sig.done.connect(lambda fn: fn())
+
+        self._install_layout()
+        self._load_widgets()
+        self._connect()
+        self._set_camera_widgets(False)
+        if _CAMERA_IMPORT_ERROR:
+            self.m.logWarningText('Фокус: ' + _CAMERA_IMPORT_ERROR)
+            self.m.camConnectButton.setEnabled(False)
+
+    # ------------------------------------------------------------------
+    # widgets
+
+    def _install_layout(self):
+        '''The tab is drawn with fixed geometry in IM.ui; put it into layouts
+        so that the picture and the texts grow with the window.'''
+        m = self.m
+        need = ('focusTab', 'focusCameraBox', 'focusCameraLayoutWidget', 'focusParamsBox',
+                'focusParamsLayoutWidget', 'focusControlBox', 'focusControlLayoutWidget', 'focusViewTabs',
+                'focusPreviewPage', 'focusPreviewView', 'focusPlotPage', 'focusPlotView')
+        if not all(hasattr(m, n) for n in need):
+            return
+        for box, inner in ((m.focusCameraBox, m.focusCameraLayoutWidget),
+                           (m.focusParamsBox, m.focusParamsLayoutWidget),
+                           (m.focusControlBox, m.focusControlLayoutWidget)):
+            lay = QtWidgets.QVBoxLayout(box)
+            lay.setContentsMargins(6, 4, 6, 6)
+            lay.addWidget(inner)
+        for page, view in ((m.focusPreviewPage, m.focusPreviewView), (m.focusPlotPage, m.focusPlotView)):
+            lay = QtWidgets.QVBoxLayout(page)
+            lay.setContentsMargins(2, 2, 2, 2)
+            lay.addWidget(view)
+        # the picture must not dictate the size of the window
+        m.focusPreviewView.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
+        m.focusPreviewView.setMinimumSize(160, 128)
+
+        left = QtWidgets.QVBoxLayout()
+        for box in (m.focusCameraBox, m.focusParamsBox, m.focusControlBox):
+            box.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)
+            left.addWidget(box)
+        left.addStretch(1)
+        leftw = QtWidgets.QWidget(m.focusTab)
+        leftw.setLayout(left)
+        leftw.setMinimumWidth(225)
+        leftw.setMaximumWidth(330)
+
+        right = QtWidgets.QVBoxLayout()
+        right.addWidget(m.focusViewTabs, 1)
+        for name in ('focusDeltaLabel', 'focusAbsLabel', 'focusScaleLabel', 'focusGlowLabel',
+                     'focusVerdictLabel'):
+            lab = getattr(m, name)
+            lab.setWordWrap(True)
+            lab.setMinimumHeight(0)
+            lab.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+            lab.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            right.addWidget(lab)
+
+        top = QtWidgets.QHBoxLayout(m.focusTab)
+        top.setContentsMargins(4, 4, 4, 4)
+        top.addWidget(leftw, 2)
+        top.addLayout(right, 3)
+
+    def _load_widgets(self):
+        c, p, m = self.session.cfg, self.session.cfg['params'], self.m
+        m.camIndexBox.setValue(int(c['camera_index']))
+        m.fiberDiamBox.setValue(float(p['fiber_d_um']))
+        m.bflBox.setValue(float(p['bfl_mm']))
+        m.lensOffsetBox.setValue(float(p['lens_offset_mm']))
+        m.focusTolBox.setValue(int(round(c['tol_um'])))
+        m.scanStepBox.setValue(float(c['step_mm']))
+        m.settleBox.setValue(float(c['settle_s']))
+        m.nAvgBox.setValue(int(c['n_avg']))
+        if c.get('test_pos_mm') is not None:
+            m.glowTestPosBox.setValue(float(c['test_pos_mm']))
+        self._update_scale_label()
+
+    def _connect(self):
+        m = self.m
+        m.camConnectButton.clicked.connect(self.toggle_camera)
+        m.calibFiberButton.clicked.connect(self.calibrate_fiber)
+        m.calibLensButton.clicked.connect(self.calibrate_lens)
+        m.fixFocusButton.clicked.connect(self.fix_focus)
+        m.focusScanButton.clicked.connect(self.toggle_scan)
+        m.focusAlignButton.toggled.connect(self.toggle_align)
+        m.focusGlowButton.toggled.connect(self.toggle_glow)
+        m.fixGlowFocusButton.clicked.connect(self.fix_glow_focus)
+        m.focusSaveButton.clicked.connect(self.save_scan)
+        m.focusFullFrameButton.clicked.connect(self.show_full_frame)
+        m.focusSnapshotButton.clicked.connect(self.save_snapshot)
+        m.focusOpenScanButton.clicked.connect(self.open_scans)
+        for box, setter in (
+                (m.camIndexBox, lambda v: self._set_cfg('camera_index', int(v))),
+                (m.fiberDiamBox, lambda v: self._set_param('fiber_d_um', float(v))),
+                (m.bflBox, lambda v: self._set_param('bfl_mm', float(v))),
+                (m.lensOffsetBox, lambda v: self._set_param('lens_offset_mm', float(v))),
+                (m.focusTolBox, lambda v: self._set_cfg('tol_um', float(v))),
+                (m.scanStepBox, lambda v: self._set_cfg('step_mm', float(v))),
+                (m.settleBox, lambda v: self._set_cfg('settle_s', float(v))),
+                (m.nAvgBox, lambda v: self._set_cfg('n_avg', int(v))),
+                (m.glowTestPosBox, lambda v: self._set_cfg('test_pos_mm', float(v)))):
+            box.valueChanged.connect(setter)
+
+    def _set_cfg(self, key, value):
+        self.session.cfg[key] = value
+        self.session.save()
+
+    def _set_param(self, key, value):
+        self.session.cfg['params'][key] = value
+        self.session.save()
+
+    def _set_camera_widgets(self, connected):
+        m = self.m
+        m.camConnectButton.setText('Отключить' if connected else 'Подключить')
+        m.camIndexBox.setEnabled(not connected)
+        for w in (m.calibFiberButton, m.calibLensButton, m.fixFocusButton, m.focusScanButton,
+                  m.focusAlignButton, m.focusGlowButton, m.fixGlowFocusButton, m.focusFullFrameButton):
+            w.setEnabled(connected)
+
+    def block(self, flag):
+        '''Called from MainApp.interfaceBlock: lock the tab while burning/annealing.'''
+        for box in (self.m.focusCameraBox, self.m.focusParamsBox, self.m.focusControlBox):
+            box.setEnabled(not flag)
+
+    # ------------------------------------------------------------------
+    # camera and loop
+
+    @property
+    def loop_running(self):
+        return self._running.is_set()
+
+    def toggle_camera(self):
+        if self.loop_running:
+            self.stop()
+            return
+        idx = int(self.m.camIndexBox.value())
+        try:
+            if idx < 0:
+                self.cam = GapCamera.from_files(FILES_FOLDER, pattern='*.*')
+            else:
+                self.cam = GapCamera(index=idx, exposure=self.session.cfg.get('exposure_lit'))
+            self.cam.open()
+        except Exception as exc:
+            self.m.logWarningText('Камера не открылась: ' + str(exc))
+            self.cam = None
+            return
+        res = self.cam.actual_resolution
+        self.m.logText('Камера подключена: %dx%d%s' % (res[0], res[1],
+                       ' (запрошено 1280x1024)' if self.cam.resolution_mismatch else ''))
+        self._mode = 'preview'
+        self._running.set()
+        self.m.threadpool.start(Worker(self._loop))
+        self._set_camera_widgets(True)
+
+    def stop(self):
+        '''Stop the loop and release the camera (also called on close).'''
+        self._stop_scan.set()
+        self._running.clear()
+
+    def shutdown(self, timeout=3.0):
+        self.stop()
+        t0 = time.time()
+        while self.cam is not None and time.time() - t0 < timeout:
+            QtWidgets.QApplication.processEvents()
+            time.sleep(0.05)
+        self.session.save()
+
+    def _loop(self):
+        try:
+            while self._running.is_set():
+                try:
+                    fn, event, box = self._cmd.get_nowait()
+                except queue.Empty:
+                    fn = None
+                if fn is not None:
+                    try:
+                        box['result'] = fn()
+                    except Exception as exc:
+                        box['error'] = exc
+                    event.set()
+                    continue
+                mode = self._mode
+                if mode == 'scan':
+                    self._do_scan()
+                    self._mode = 'preview'
+                elif mode == 'glow':
+                    raw = self.cam.read_raw()
+                    st, gl = self.session.glow_update(GM.to_gray(raw))
+                    self.sig.frame.emit(raw, None, float('nan'), (st, gl))
+                elif mode == 'align':
+                    gray = self.cam.grab(max(1, int(self.session.cfg['n_avg']) // 2))
+                    res, delta = self.session.measure(gray)
+                    self.sig.frame.emit(gray, res, delta, None)
+                else:
+                    raw = self.cam.read_raw()
+                    res, delta = self.session.measure(GM.to_gray(raw))
+                    self.sig.frame.emit(raw, res, delta, None)
+                    time.sleep(0.1)
+        except Exception:
+            self.sig.log.emit('Фокус: ошибка камеры: ' + str(sys.exc_info()[1]), True)
+            traceback.print_exc()
+        finally:
+            self._running.clear()
+            try:
+                self.cam.close()
+            except Exception:
+                pass
+            self.cam = None
+            # commands still waiting get an error
+            while True:
+                try:
+                    fn, event, box = self._cmd.get_nowait()
+                except queue.Empty:
+                    break
+                box['error'] = RuntimeError('камера отключена')
+                event.set()
+            self.sig.loopStopped.emit()
+
+    def _call_in_loop(self, fn, timeout=30.0):
+        '''Run fn in the camera loop and wait for its result (any thread but the loop).'''
+        if not self.loop_running:
+            raise RuntimeError('камера не подключена')
+        event, box = threading.Event(), {}
+        self._cmd.put((fn, event, box))
+        if not event.wait(timeout):
+            raise RuntimeError('нет ответа от камеры')
+        if 'error' in box:
+            raise box['error']
+        return box['result']
+
+    def _in_background(self, fn, on_done=None):
+        '''Run fn (which may call _call_in_loop) without freezing the GUI.'''
+        def job():
+            try:
+                result = fn()
+            except Exception as exc:
+                self.sig.log.emit('Фокус: ' + str(exc), True)
+                return
+            if on_done is not None:
+                self.sig.done.emit(lambda: on_done(result))
+        self.m.threadpool.start(Worker(job))
+
+    def _measure_avg(self):
+        return self._call_in_loop(lambda: self.session.measure_avg(self.cam.grab))
+
+    def _on_loop_stopped(self):
+        self._set_camera_widgets(False)
+        for b in (self.m.focusAlignButton, self.m.focusGlowButton):
+            b.blockSignals(True)
+            b.setChecked(False)
+            b.blockSignals(False)
+        self._restore_after_scan()
+        self.m.logText('Камера отключена')
+
+    # ------------------------------------------------------------------
+    # display
+
+    def _on_frame(self, img, res, delta, glow):
+        self._last_frame = img
+        tol_ok = None if not np.isfinite(delta) else abs(delta) <= self.session.tol_mm
+        g = glow[1] if glow else None
+        over = GM.draw_overlay(img, res, g, tol_ok)
+        self._show(self.m.focusPreviewView, over)
+        if self._full_view is not None and self._full_view.isVisible():
+            self._show(self._full_view, over)
+        if res is not None:
+            self._last_res = res
+            self._update_labels(res, delta)
+        if glow is not None:
+            self._update_glow(*glow)
+
+    @staticmethod
+    def _to_qimage(bgr):
+        a = np.ascontiguousarray(np.clip(bgr, 0, 255).astype(np.uint8)[..., ::-1])
+        h, w = a.shape[:2]
+        return QtGui.QImage(a.data, w, h, 3 * w, QtGui.QImage.Format_RGB888).copy()
+
+    def _show(self, label, bgr, fit=True):
+        pix = QtGui.QPixmap.fromImage(self._to_qimage(bgr))
+        if fit:
+            pix = pix.scaled(label.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
+        label.setPixmap(pix)
+
+    def save_snapshot(self):
+        '''Save the current camera frame (without overlay) to saves/microscope.'''
+        img = self._last_frame
+        if img is None:
+            self.m.logWarningText('Снимок: нет кадра (камера не подключена?)')
+            return
+        folder = os.path.join('saves', 'microscope')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, time.strftime('frame_%Y%m%d_%H%M%S.png'))
+        a = np.clip(img, 0, 255).astype(np.uint8)
+        if not GM.cv2.imwrite(path, a):
+            self.m.logWarningText('Снимок не сохранён: ' + path)
+            return
+        self.m.logText('Снимок сохранён: ' + os.path.abspath(path))
+
+    def show_full_frame(self):
+        if self._full_view is None:
+            v = QtWidgets.QLabel()
+            v.setWindowTitle('Фокус: полный кадр')
+            v.setAlignment(QtCore.Qt.AlignCenter)
+            v.setStyleSheet('background-color: black;')
+            v.setMinimumSize(160, 128)
+            v.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
+            v.resize(960, 790)
+            self._full_view = v
+        self._full_view.show()
+        self._full_view.raise_()
+
+    def _update_labels(self, res, delta):
+        m = self.m
+        if not res.ok:
+            m.focusDeltaLabel.setText('—')
+            m.focusDeltaLabel.setStyleSheet('color: gray;')
+            m.focusAbsLabel.setText('Нет измерения: ' + res.reason)
+            return
+        tol = self.session.tol_mm
+        um = delta * 1000.0
+        if abs(delta) <= tol:
+            colour, hint = 'green', 'в допуске'
+        else:
+            colour = 'red'
+            hint = 'линзу к волокну' if delta > 0 else 'линзу от волокна'
+        m.focusDeltaLabel.setText('δ = %+.0f мкм  (%s)' % (um, hint))
+        m.focusDeltaLabel.setStyleSheet('color: %s; font-weight: bold;' % colour)
+        f = float(self.session.cfg['params']['bfl_mm'])
+        m.focusAbsLabel.setText('d = %.3f мм, d − f = %+.0f мкм, d0 = %.3f мм'
+                                % (res.d_mm, (res.d_mm - f) * 1000, self.session.d0))
+        self._update_scale_label(res)
+
+    def _update_scale_label(self, res=None):
+        cfg = self.session.cfg
+        src = cfg['params'].get('scale_source', 'tips')
+        names = {'tips': 'по выступам', 'lens_shift': 'по сдвигу линзы', 'fiber': 'по волокну',
+                 'manual': 'вручную'}
+        if res is not None and res.ok:
+            text = 'k = %.2f мкм/px (%s); волокно к плоскости линзы %.1f°' % (
+                res.k_mm_per_px * 1000, names.get(src, src), res.fiber_vs_lens_deg)
+            if res.warnings:
+                text += '; ' + '; '.join(res.warnings)
+        else:
+            text = 'масштаб: %s' % names.get(src, src)
+        self.m.focusScaleLabel.setText(text)
+
+    def _update_glow(self, st, gl):
+        txt = 'G = %.0f  (%.0f %% от макс. %.0f), пик %.0f' % (st.G, st.percent, st.G_max, gl.peak)
+        if not gl.ok:
+            txt += ' — пятна нет'
+        if np.isfinite(st.s_mm):
+            txt += ', пятно %+.2f мм от оси линзы' % st.s_mm
+        if st.saturated:
+            txt += ' — ПЕРЕСВЕТ: уменьшите экспозицию или мощность'
+        self.m.focusGlowLabel.setText(txt)
+        self.m.focusGlowLabel.setStyleSheet('color: red;' if st.saturated else '')
+        now = time.time()
+        if now - self._last_plot > 0.5 and st.history:
+            self._last_plot = now
+            t, g = zip(*st.history[-600:])
+            ax = self._clear_plot()
+            ax.plot(t, g, 'm')
+            ax.axhline(st.G_max, color='gray', ls='--', lw=1)
+            ax.set_xlabel('t, с')
+            ax.set_ylabel('G')
+            self.canvas.draw()
+
+    def _clear_plot(self):
+        # the canvas comes with a twin axis sharing x; it is not used here and
+        # would pull the x range toward 0, so it is removed from the figure
+        ax2 = getattr(self.canvas, 'axes_2', None)
+        fig = getattr(self.canvas, 'figure', None)
+        if ax2 is not None and fig is not None and ax2 in fig.axes:
+            fig.delaxes(ax2)
+        self.canvas.axes.cla()
+        return self.canvas.axes
+
+    def _on_log(self, text, warn):
+        (self.m.logWarningText if warn else self.m.logText)(text)
+
+    def _on_ask(self, text):
+        r = QtWidgets.QMessageBox.question(self.m, 'Фокус', text,
+                                           QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+        self._ask_answer = r == QtWidgets.QMessageBox.Yes
+        self._ask_event.set()
+
+    def _ask_from_worker(self, text, timeout=600):
+        self._ask_event.clear()
+        self.sig.ask.emit(text)
+        if not self._ask_event.wait(timeout):
+            return False
+        return self._ask_answer
+
+    # ------------------------------------------------------------------
+    # calibration and focus
+
+    def calibrate_fiber(self):
+        def done(r):
+            res, _ = r
+            if not res.ok:
+                self.m.logWarningText('Масштаб: нет измерения (' + res.reason + ')')
+                return
+            self.m.logText('Масштаб по выступам %.2f мкм/px, по ширине волокна %.2f мкм/px (ширина %.1f px)'
+                           % (res.k_tips * 1000, res.k_fiber * 1000, res.fiber.width_px))
+            if np.isfinite(res.k_fiber) and abs(res.k_fiber / res.k_tips - 1) > 0.1:
+                self.m.logWarningText('Масштаб по волокну и по выступам расходится больше чем на 10 %: '
+                                      'на тёмном фоне видимая ширина волокна (блик) ненадёжна')
+        self._in_background(self._measure_avg, done)
+
+    def calibrate_lens(self):
+        m = self.m
+        if self._calib_step == 0:
+            def done(r):
+                res, _ = r
+                try:
+                    self.session.lens_calib_start(res)
+                except ValueError as exc:
+                    m.logWarningText('Калибровка: ' + str(exc))
+                    return
+                self._calib_step = 1
+                m.calibLensButton.setText('Готово: сдвинул на 5 мм')
+                m.logText('Калибровка: сдвиньте линзу микроподвижкой ровно на %.1f мм к волокну '
+                          '(вилку отведите в сторону) и нажмите «Готово»'
+                          % self.session.cfg['lens_shift_mm'])
+            self._in_background(self._measure_avg, done)
+        else:
+            def done(r):
+                res, _ = r
+                self._calib_step = 0
+                m.calibLensButton.setText("Сдвиг линзы 5 мм")
+                try:
+                    out = self.session.lens_calib_finish(res)
+                except ValueError as exc:
+                    m.logWarningText('Калибровка: ' + str(exc))
+                    return
+                m.logText('Масштаб по сдвигу линзы: %.3f мкм/px (по выступам %.3f, отношение %.4f); '
+                          'ось линзы отклонена от нормали к линии выступов на %.1f мрад. '
+                          'Верните линзу и зафиксируйте фокус заново.'
+                          % (out['k_mm_per_px'] * 1000, out['k_tips'] * 1000, out['ratio'],
+                             out['angle_mrad']))
+                self._update_scale_label()
+            self._in_background(self._measure_avg, done)
+
+    def fix_focus(self):
+        def done(r):
+            res, _ = r
+            try:
+                d0 = self.session.fix_focus(res)
+            except ValueError as exc:
+                self.m.logWarningText('Фокус не зафиксирован: ' + str(exc))
+                return
+            self.m.logText('Фокус зафиксирован: d0 = %.3f мм (d0 − f = %+.0f мкм)'
+                           % (d0, (d0 - float(self.session.cfg['params']['bfl_mm'])) * 1000))
+        self._in_background(self._measure_avg, done)
+
+    # ------------------------------------------------------------------
+    # alignment and glow
+
+    def toggle_align(self, on):
+        if on and self.m.focusGlowButton.isChecked():
+            self.m.focusGlowButton.setChecked(False)
+        self._mode = 'align' if on else 'preview'
+
+    def toggle_glow(self, on):
+        m = self.m
+        if on:
+            if self.session.last is None or not self.session.last.ok:
+                m.logText('Свечение: нет измерения с подсветкой — G считается, '
+                          'но положение пятна относительно оси линзы не будет известно')
+            if m.focusAlignButton.isChecked():
+                m.focusAlignButton.setChecked(False)
+            test = self.session.cfg.get('test_pos_mm')
+            if test is not None and hasattr(m, 'Motor'):
+                r = QtWidgets.QMessageBox.question(
+                    m, 'Фокус по свечению',
+                    'Свечение сильно нагревает волокно. Отвести подвижку на тестовую точку %.3f мм?' % test,
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+                if r == QtWidgets.QMessageBox.Yes:
+                    self._in_background(lambda: m.Motor.move_to(test, True))
+            self.session.glow_start()
+            exp = self.session.cfg.get('exposure_glow')
+            if exp is not None:
+                self._in_background(lambda: self._call_in_loop(lambda: self.cam.set_exposure(exp)))
+            self._mode = 'glow'
+            m.logText('Свечение: выключите подсветку микроскопа и включите лазер (кнопка Laser ON, '
+                      'шаттер открыт). Максимизируйте G перископом и линзой.')
+        else:
+            self._mode = 'preview'
+            self.session.glow_stop()
+            exp = self.session.cfg.get('exposure_lit')
+            if exp is not None and self.loop_running:
+                self._in_background(lambda: self._call_in_loop(lambda: self.cam.set_exposure(exp)))
+            m.logText('Свечение выключено: выключите лазер, включите подсветку, ничего не трогая, '
+                      'и нажмите «Зафиксировать фокус по свечению»')
+
+    def fix_glow_focus(self):
+        m = self.m
+        if m.focusGlowButton.isChecked():
+            m.focusGlowButton.setChecked(False)
+
+        def done(r):
+            res, _ = r
+            try:
+                d0, corr = self.session.glow_fix(res)
+            except ValueError as exc:
+                m.logWarningText('Фокус по свечению: ' + str(exc))
+                return
+            text = 'Фокус по свечению зафиксирован: d0 = %.3f мм, поправка к номиналу %+.0f мкм' % (d0, corr * 1000)
+            g = self.session.cfg.get('glow_G')
+            if g is not None:
+                text += '; G = %.0f (макс. %.0f)' % (g, self.session.cfg.get('glow_G_max', g))
+            m.logText(text)
+        self._in_background(self._measure_avg, done)
+
+    # ------------------------------------------------------------------
+    # scan
+
+    def toggle_scan(self):
+        if self._mode == 'scan':
+            self._stop_scan.set()
+            return
+        m = self.m
+        if not m.isNotStarted.is_set():
+            m.logWarningText('Прогон недоступен: идёт прожиг')
+            return
+        if getattr(m, 'laserIsOn', False):
+            m.logWarningText('Прогон недоступен: лазер включён')
+            return
+        xs = self.session.scan_positions(m.annealStartPos.value(), m.annealStopPos.value())
+        if not hasattr(m, 'Motor'):
+            m.logWarningText('Подвижка не подключена: прогон в режиме симуляции (без движения)')
+        self._scan_xy = []
+        self._scan_range = (min(xs), max(xs))
+        self._stop_scan.clear()
+        self._scan_xs = xs
+        self._block_for_scan(True)
+        m.focusScanButton.setText('Стоп')
+        m.logText('Прогон: %d точек от %.3f до %.3f мм' % (len(xs), xs[0], xs[-1]))
+        self._mode = 'scan'
+
+    def _do_scan(self):
+        m = self.m
+        try:
+            shutter = getattr(m, 'Shutter', None)
+            if shutter is not None and str(shutter.getToggle()) == '1':
+                self.sig.log.emit('Прогон отменён: шаттер открыт', True)
+                self.sig.scanDone.emit(None)
+                return
+        except Exception:
+            pass
+        motor = getattr(m, 'Motor', None)
+
+        def move_to(x):
+            if motor is not None:
+                motor.move_to(x, True)
+
+        def on_point(p):
+            self.sig.scanPoint.emit(p)
+            res = self.session.last
+            self.sig.frame.emit(self.session.last_frame, res, p.delta_mm, None)
+
+        summary = self.session.run_scan(self._scan_xs, move_to, self.cam.grab,
+                                        stop_event=self._stop_scan, on_point=on_point,
+                                        log=lambda t, w: self.sig.log.emit(t, w))
+        self.sig.scanDone.emit(summary)
+
+    def _block_for_scan(self, flag):
+        m = self.m
+        if flag:
+            widgets = [m.ConnectionBox, m.StagesConrtolBox, m.ParametersBox, m.annealBox,
+                       m.startButton, m.focusCameraBox, m.focusParamsBox,
+                       m.calibFiberButton, m.calibLensButton, m.fixFocusButton, m.focusAlignButton,
+                       m.focusGlowButton, m.fixGlowFocusButton, m.focusSaveButton]
+            self._blocked = [w for w in widgets if w.isEnabled()]
+            for w in self._blocked:
+                w.setEnabled(False)
+        else:
+            for w in self._blocked:
+                w.setEnabled(True)
+            self._blocked = []
+
+    def _restore_after_scan(self):
+        if self._blocked:
+            self._block_for_scan(False)
+        self.m.focusScanButton.setText('Прогон')
+
+    def _on_scan_point(self, p):
+        if p.ok:
+            self._scan_xy.append((p.x, p.delta_mm * 1000))
+        else:
+            self.m.logWarningText('Точка %.3f мм: %s' % (p.x, p.note))
+        if p.note and p.ok:
+            self.m.logWarningText('Точка %.3f мм: %s' % (p.x, p.note))
+        self._plot_scan()
+
+    def _plot_scan(self, summary=None):
+        ax = self._clear_plot()
+        tol = self.session.cfg['tol_um']
+        ax.axhspan(-tol, tol, color='green', alpha=0.12)
+        if self._scan_xy:
+            x, d = zip(*self._scan_xy)
+            ax.plot(x, d, 'o-', ms=3)
+            # x range = measured coordinates (or the planned range of the scan)
+            lo, hi = min(x), max(x)
+            if self._scan_range is not None:
+                lo, hi = min(lo, self._scan_range[0]), max(hi, self._scan_range[1])
+            pad = 0.03 * (hi - lo) if hi > lo else 0.5
+            ax.set_xlim(lo - pad, hi + pad)
+        ax.axhline(0, color='gray', lw=0.8)
+        ax.set_xlabel('x, мм')
+        ax.set_ylabel('δ, мкм')
+        if summary and 'R' in summary:
+            ax.set_title('R = %.0f мкм' % (summary['R'] * 1000), fontsize=9)
+        self.canvas.draw()
+
+    def _on_scan_done(self, summary):
+        self._restore_after_scan()
+        self._mode = 'preview' if self.loop_running else self._mode
+        if not summary or summary.get('n', 0) == 0:
+            self.m.focusVerdictLabel.setText('Прогон: нет достоверных точек')
+            return
+        self._plot_scan(summary)
+        text = self._summary_text(summary)
+        self.m.focusVerdictLabel.setText(text)
+        self.m.logText('Прогон завершён: ' + text)
+
+    @staticmethod
+    def _summary_text(s):
+        '''One-line verdict from a scan summary (live or read from a CSV).'''
+        def f(key):
+            v = s.get(key)
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+        parts = []
+        if f('R') is not None:
+            parts.append('R = %.0f мкм' % (f('R') * 1000))
+        if s.get('verdict'):
+            parts.append(str(s['verdict']))
+        text = ', '.join(parts)
+        if s.get('fits_one_position') is True and s.get('in_tol') is False and f('lens_shift') is not None:
+            text += '; сдвиньте линзу на %.0f мкм %s' % (
+                abs(f('lens_shift')) * 1000, 'к волокну' if f('lens_shift') > 0 else 'от волокна')
+        if f('tilt_mrad') is not None:
+            text += '; перекос волокна к оси подвижки %.2f мрад' % f('tilt_mrad')
+            if f('bow') is not None:
+                text += ', изгиб %.0f мкм' % (f('bow') * 1000)
+        if f('glow_G') is not None:
+            text += '; фокус по свечению: G = %.0f' % f('glow_G')
+            if f('glow_G_max') is not None:
+                text += ' (макс. %.0f)' % f('glow_G_max')
+            if s.get('glow_saturated') is True:
+                text += ', пересвет'
+        return text
+
+    def open_scans(self):
+        '''Load one or several saved scans (CSV) and plot them together.'''
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self.m, 'Открыть прогоны фокуса', 'saves', 'Прогон фокуса (focus_scan_*.csv);;CSV (*.csv)')
+        if not paths:
+            return
+        scans = []
+        for p in sorted(paths):
+            try:
+                scans.append(load_scan_csv(p))
+            except Exception as exc:
+                self.m.logWarningText('Не открыт %s: %s' % (os.path.basename(p), exc))
+        if scans:
+            self.show_scans(scans)
+
+    def show_scans(self, scans):
+        ax = self._clear_plot()
+        tols = [sc['summary'].get('tol_um') for sc in scans]
+        tol = next((t for t in tols if isinstance(t, float)), float(self.session.cfg['tol_um']))
+        ax.axhspan(-tol, tol, color='green', alpha=0.12)
+        ax.axhline(0, color='gray', lw=0.8)
+        xs = []
+        for sc in scans:
+            if not sc['x']:
+                continue
+            label = sc['name'].replace('focus_scan_', '').replace('.csv', '')
+            ax.plot(sc['x'], sc['delta_um'], 'o-', ms=3, label=label)
+            xs += sc['x']
+        if xs:
+            lo, hi = min(xs), max(xs)
+            pad = 0.03 * (hi - lo) if hi > lo else 0.5
+            ax.set_xlim(lo - pad, hi + pad)
+        ax.set_xlabel('x, мм')
+        ax.set_ylabel('δ, мкм')
+        if len(scans) > 1:
+            ax.legend(fontsize=7)
+        else:
+            s = scans[0]['summary']
+            title = scans[0]['name']
+            if isinstance(s.get('R'), float):
+                title += ':  R = %.0f мкм' % (s['R'] * 1000)
+            ax.set_title(title, fontsize=9)
+        self.canvas.draw()
+        lines = []
+        for sc in scans:
+            s = sc['summary']
+            line = '%s: %d точек' % (sc['name'], len(sc['x']))
+            txt = self._summary_text(s)
+            if txt:
+                line += '; ' + txt
+            if isinstance(s.get('d0_mm'), float):
+                line += '; d0 = %.3f мм' % s['d0_mm']
+            lines.append(line)
+            self.m.logText('Прогон из файла ' + line)
+        self.m.focusVerdictLabel.setText('\n'.join(lines))
+        tabs = getattr(self.m, 'focusViewTabs', None)
+        if tabs is not None:
+            tabs.setCurrentWidget(self.m.focusPlotPage)
+
+    def save_scan(self):
+        if not self.session.scan_points:
+            self.m.logWarningText('Нет результатов прогона')
+            return
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self.m, 'Папка для результатов', 'saves')
+        if not folder:
+            return
+        try:
+            paths = self.session.save_scan(folder)
+        except Exception as exc:
+            self.m.logWarningText('Не сохранено: ' + str(exc))
+            return
+        self.m.logText('Сохранено: ' + ', '.join(os.path.basename(p) for p in paths))
+
+    # ------------------------------------------------------------------
+    # check before shots (called from ImpulseMaker.start in a worker thread)
+
+    def check_point(self, x):
+        '''True: go on burning this point. False: stop the process.'''
+        if not self.m.focusCheckBox.isChecked():
+            return True
+        if not self.loop_running:
+            return self._ask_from_worker('Проверка фокуса включена, но камера не подключена. '
+                                         'Продолжить прожиг без проверки?')
+        try:
+            res, delta = self._measure_avg()
+        except Exception as exc:
+            res, delta = None, float('nan')
+            self.sig.log.emit('Проверка фокуса: ' + str(exc), True)
+        ok, text = self.session.check(res, delta)
+        self.sig.log.emit('Фокус в точке %.3f мм: %s' % (x, text), not ok)
+        if ok:
+            return True
+        return self._ask_from_worker('Точка %.3f мм: %s, вне допуска ±%.0f мкм.\nПродолжить прожиг?'
+                                     % (x, text, self.session.cfg['tol_um']))

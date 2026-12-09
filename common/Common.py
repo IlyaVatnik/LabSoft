@@ -7,6 +7,13 @@ import os
 from libs import SynradLaser, SC10Shutter
 import serial.tools.list_ports
 
+
+def resource_path(relative):
+    """Resolve a bundled resource both in dev and in a PyInstaller onefile."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(base, relative)
+
+
 class Worker(QtCore.QRunnable):
 
     def __init__(self, fn, *args, **kwargs):
@@ -91,6 +98,17 @@ class CommonClass(QMainWindow):
             self.Motor.set_velocity_parameters(0, 3.5, 4.5)
             self.Motor.move_by(float(self.MoveStagesField.text()), False)
             self.logText('Stages moved')
+            self.interfaceBlock(False)
+        except:
+            self.logWarningText(str(sys.exc_info()[1]))
+            self.interfaceBlock(False)
+
+    def moveStagesToClicked(self):
+        try:
+            self.interfaceBlock(True)
+            self.Motor.set_velocity_parameters(0, 3.5, 4.5)
+            self.Motor.move_to(float(self.MoveToStagesField.text()), False)
+            self.logText('Stages moved to position')
             self.interfaceBlock(False)
         except:
             self.logWarningText(str(sys.exc_info()[1]))

@@ -9,8 +9,11 @@ State University.
 (in *italics*) to install missing modules:
 	* *conda install -c anaconda pyserial* - Module for work with serial conections  
 	* *pip install thorlabs-apt* - Thorlabs controller module
-	* *pip install instrumentkit* - Shutter controller module. 
-	As I remember, it should be changed a little to work.
+	* *pip install instrumentkit xdrlib3* - Shutter controller module. 
+	On Python 3.13 the stdlib `xdrlib` was removed; the `xdrlib3` backport together with
+	`xdrlib.py` in the project root restores it for `instrumentkit`/`vxi11`.
+	Before building with PyInstaller run `pip uninstall enum34` — the obsolete `enum34`
+	backport that old `instrumentkit` pulls in aborts the build.
 	* *pip install opencv-python-headless* - Capture frames from the USB microscope (focus/gap module).
 4. Run Spyder and open a program you want to use. Start it.
 
@@ -18,6 +21,21 @@ State University.
 
 ### ImpulseMaker
 The program to make impulses.
+
+* **Laser ON/OFF** button (next to *Shutter* in the anneal box) switches the CO2 laser on with
+  the power from *Laser power*.
+* **«Фокус» tab** — lens–fiber focus control with the USB microscope (Levenhuk Discovery Artisan 32)
+  and the printed reference template on the RSP1/M mount. See
+  *ТЗ модуль контроля зазора линза–волокно для ImpulseMaker.md*. In short:
+  1. *Подключить* the camera (index −1 replays frames from `saves/microscope/` for testing).
+  2. *Свечение*: microscope lighting off, laser on at the test point — maximize G with the
+     periscope and the lens; then lighting on and *Фокус по свечению* fixes d0.
+  3. *Прогон* drives the stage from *Start* to *Stop* of the anneal fields with the given step and
+     shows δ(x), the lens shift to recommend and the fiber tilt. *Сохранить* writes CSV + PNG.
+  4. *Проверять фокус при прожиге* (main tab) checks the focus before shots in each point.
+  Settings are kept in `focus_config.json`. Image processing: `im_classes/GapMeasure.py`,
+  logic: `im_classes/FocusSession.py`, GUI: `im_classes/FocusController.py`.
+  Tests: `python -m pytest tests`.
 
 ### TaperMaker
  The program to make tapers.
