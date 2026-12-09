@@ -142,15 +142,15 @@
      </property>
     </widget>
    </widget>
-   <widget class="QGroupBox" name="ParametersBox">
-    <property name="geometry">
-     <rect>
-      <x>10</x>
-      <y>300</y>
-      <width>221</width>
-      <height>161</height>
-     </rect>
-    </property>
+    <widget class="QGroupBox" name="ParametersBox">
+     <property name="geometry">
+      <rect>
+       <x>10</x>
+       <y>330</y>
+       <width>221</width>
+       <height>161</height>
+      </rect>
+     </property>
     <property name="title">
      <string>Parameters</string>
     </property>
@@ -316,11 +316,22 @@
        </widget>
       </item>
       <item row="4" column="1">
-       <widget class="QPushButton" name="startButton">
-        <property name="text">
-         <string>Start/stop</string>
-        </property>
-       </widget>
+       <layout class="QHBoxLayout" name="startPauseLayout">
+        <item>
+         <widget class="QPushButton" name="startButton">
+          <property name="text">
+           <string>Start</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="pauseButton">
+          <property name="text">
+           <string>Pause</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
       </item>
      </layout>
     </widget>
@@ -1598,10 +1609,10 @@ p, li { white-space: pre-wrap; }
    <widget class="QGroupBox" name="StagesConrtolBox">
     <property name="geometry">
      <rect>
-      <x>10</x>
-      <y>180</y>
-      <width>221</width>
-      <height>121</height>
+       <x>10</x>
+       <y>180</y>
+       <width>221</width>
+       <height>150</height>
      </rect>
     </property>
     <property name="title">
@@ -1613,7 +1624,7 @@ p, li { white-space: pre-wrap; }
        <x>10</x>
        <y>20</y>
        <width>211</width>
-       <height>100</height>
+       <height>128</height>
       </rect>
      </property>
      <layout class="QGridLayout" name="StagesLayout">
@@ -1630,9 +1641,19 @@ p, li { white-space: pre-wrap; }
       <item row="2" column="0">
        <widget class="QPushButton" name="MoveStagesButton">
         <property name="text">
-         <string>Move stages</string>
+         <string>Move by</string>
         </property>
        </widget>
+      </item>
+      <item row="3" column="0">
+       <widget class="QPushButton" name="MoveToStagesButton">
+        <property name="text">
+         <string>Move to</string>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="1">
+       <widget class="QLineEdit" name="MoveToStagesField"/>
       </item>
       <item row="1" column="0" colspan="2">
        <widget class="QPushButton" name="StagesToHomeButton">

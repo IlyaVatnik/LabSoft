@@ -102,6 +102,17 @@ class CommonClass(QMainWindow):
         except:
             self.logWarningText(str(sys.exc_info()[1]))
             self.interfaceBlock(False)
+
+    def moveStagesToClicked(self):
+        try:
+            self.interfaceBlock(True)
+            self.Motor.set_velocity_parameters(0, 3.5, 4.5)
+            self.Motor.move_to(float(self.MoveToStagesField.text()), False)
+            self.logText('Stages moved to position')
+            self.interfaceBlock(False)
+        except:
+            self.logWarningText(str(sys.exc_info()[1]))
+            self.interfaceBlock(False)
             
     def autoDetectClicked(self):
         
