@@ -41,6 +41,7 @@ DEFAULT_CONFIG = dict(
     beam_point=None,         # (x, y) where the beam hits the fiber (from glow)
     k_lens_shift=None,       # mm/px from the 5 mm lens shift calibration
     lens_shift_mm=5.0,
+    cv_enabled=True,         # image processing in the live preview
     params=dict(GM.DEFAULT_PARAMS),
 )
 

@@ -469,11 +469,30 @@ def find_tips(gray, fiber, params=None):
     cols = np.where(np.isfinite(front))[0]
     if cols.size < 10:
         return [], dict(info, reason='template front not found')
-    # protrusions: front minus its running baseline (wide median)
-    f = np.copy(front)
-    f[~np.isfinite(f)] = np.nanmin(front)
-    base = np.array([np.median(f[max(0, i - 150):i + 150]) for i in range(len(f))])
-    prot = f - base
+    # protrusions: front minus the edge of the template body. The body edge
+    # is a straight line (possibly tilted) fitted robustly to the columns that
+    # do not stick out, so the prongs may be of any width, also at the frame
+    # edge, as long as together they take less than about half of the front.
+    # columns with image but no template (body above the frame, only the
+    # prongs visible) count as the top of the template front
+    prot = np.full(w, -1e9)
+    vc = np.where(valid.any(0))[0]
+    vc = vc[(vc > 0) & (vc < w - 1)]
+    xc = vc.astype(float)
+    yc = np.where(np.isfinite(front[vc]), front[vc], np.nanmin(front))
+    keep = np.ones(len(vc), bool)
+    a, b = 0.0, float(np.median(yc))
+    for _ in range(8):
+        if keep.sum() >= 2 and np.ptp(xc[keep]) > 0:
+            a, b = np.polyfit(xc[keep], yc[keep], 1)
+        else:
+            a, b = 0.0, float(np.median(yc[keep])) if keep.any() else b
+        r = yc - (a * xc + b)
+        new = r <= np.median(r[keep]) + 3.0
+        if np.array_equal(new, keep):
+            break
+        keep = new
+    prot[vc] = yc - (a * xc + b)
     prot[~np.isfinite(front)] = -1e9
     peaks = []
     work = prot.copy()

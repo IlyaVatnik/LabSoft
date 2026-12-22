@@ -160,3 +160,50 @@ def test_dim_prongs_below_bright_saddle():
     assert len(tips) == 2
     for (x, y), cx in zip(sorted(tips), (60, 1220)):
         assert abs(x - cx) < 3 and abs(y - 375) < 3
+
+
+def _template_frame(prong_half_base, tip_rows=(380, 380), centers=(60, 1220), tilt=0.0,
+                    body=True, prong_len=150):
+    '''Synthetic lit frame: bright template body (optional, tilted) with two
+    triangular prongs pointing down to a horizontal fiber.'''
+    h, w = 1024, 1280
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    img = np.full((h, w), 18, np.float32)
+    edge = 200 + tilt * (xx - w / 2)
+    if body:
+        img[yy < edge] = 200
+    for cx, tip in zip(centers, tip_rows):
+        base = tip - prong_len
+        # triangle: half width falls linearly from prong_half_base at the base to 0 at the tip
+        half = prong_half_base * (tip - yy) / prong_len
+        tri = (yy >= base - 60) & (yy <= tip) & (np.abs(xx - cx) <= np.where(yy < base, prong_half_base, half))
+        img[tri] = 200
+    img[900:904, :] = 70
+    f = G.FiberLine(c=np.array([640.0, 901.5]), e=np.array([1.0, 0.0]))
+    return img, f
+
+
+@pytest.mark.parametrize('half_base,length', [(27, 54), (60, 100), (120, 150), (200, 220)])
+def test_prongs_any_size(half_base, length):
+    '''Triangles from the old size (1.5 x 1.5 mm, 54 px) to ~11 mm wide at the
+    base: wider than the old 300 px baseline window and at the frame edges.'''
+    img, f = _template_frame(half_base, centers=(40, 1240), prong_len=length)
+    tips, info = G.find_tips(img, f)
+    assert len(tips) == 2, info
+    for (x, y), cx in zip(sorted(tips), (40, 1240)):
+        assert abs(x - cx) < 3 and abs(y - 380) < 3
+
+
+def test_prongs_tilted_body():
+    img, f = _template_frame(80, tip_rows=(380, 410), tilt=0.03)
+    tips, info = G.find_tips(img, f)
+    assert len(tips) == 2, info
+    (x1, y1), (x2, y2) = sorted(tips)
+    assert abs(x1 - 60) < 3 and abs(y1 - 380) < 3 and abs(x2 - 1220) < 3 and abs(y2 - 410) < 3
+
+
+def test_prongs_without_body():
+    '''Only the prongs in the frame, the template body above it.'''
+    img, f = _template_frame(60, body=False, centers=(200, 1100))
+    tips, info = G.find_tips(img, f)
+    assert len(tips) == 2, info

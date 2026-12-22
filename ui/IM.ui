@@ -1071,7 +1071,7 @@ p, li { white-space: pre-wrap; }
         <x>5</x>
         <y>50</y>
         <width>225</width>
-        <height>184</height>
+        <height>228</height>
        </rect>
       </property>
       <property name="title">
@@ -1083,7 +1083,7 @@ p, li { white-space: pre-wrap; }
          <x>8</x>
          <y>16</y>
          <width>212</width>
-         <height>164</height>
+         <height>208</height>
         </rect>
        </property>
        <layout class="QFormLayout" name="focusParamsLayout">
@@ -1310,6 +1310,64 @@ p, li { white-space: pre-wrap; }
           </property>
          </widget>
         </item>
+        <item row="8" column="0">
+         <widget class="QLabel" name="prongSepBoxLabel">
+          <property name="text">
+           <string>Между кончиками, мм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="8" column="1">
+         <widget class="QDoubleSpinBox" name="prongSepBox">
+          <property name="toolTip">
+           <string>Расстояние между кончиками выступов шаблона (по нему считается масштаб)</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>1.0</double>
+          </property>
+          <property name="maximum">
+           <double>200.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.1</double>
+          </property>
+          <property name="value">
+           <double>33.0</double>
+          </property>
+         </widget>
+        </item>
+        <item row="9" column="0">
+         <widget class="QLabel" name="prongOffsetBoxLabel">
+          <property name="text">
+           <string>Вынос кончиков, мм</string>
+          </property>
+         </widget>
+        </item>
+        <item row="9" column="1">
+         <widget class="QDoubleSpinBox" name="prongOffsetBox">
+          <property name="toolTip">
+           <string>От гладкой стороны оправы до кончиков выступов</string>
+          </property>
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>-50.0</double>
+          </property>
+          <property name="maximum">
+           <double>50.0</double>
+          </property>
+          <property name="singleStep">
+           <double>0.05</double>
+          </property>
+          <property name="value">
+           <double>3.0</double>
+          </property>
+         </widget>
+        </item>
        </layout>
       </widget>
      </widget>
@@ -1317,9 +1375,9 @@ p, li { white-space: pre-wrap; }
       <property name="geometry">
        <rect>
         <x>5</x>
-        <y>236</y>
+        <y>280</y>
         <width>225</width>
-        <height>166</height>
+        <height>190</height>
        </rect>
       </property>
       <property name="title">
@@ -1331,7 +1389,7 @@ p, li { white-space: pre-wrap; }
          <x>8</x>
          <y>16</y>
          <width>212</width>
-         <height>146</height>
+         <height>170</height>
         </rect>
        </property>
        <layout class="QGridLayout" name="focusControlLayout">
@@ -1448,6 +1506,19 @@ p, li { white-space: pre-wrap; }
           </property>
           <property name="text">
            <string>Открыть прогон (CSV)…</string>
+          </property>
+         </widget>
+        </item>
+        <item row="6" column="0" colspan="2">
+         <widget class="QCheckBox" name="focusCvCheckBox">
+          <property name="toolTip">
+           <string>Выключите для быстрого просмотра: кадр без поиска волокна и шаблона. Юстировка, прогон, свечение и проверка при прожиге распознают всегда</string>
+          </property>
+          <property name="text">
+           <string>Распознавание на кадре</string>
+          </property>
+          <property name="checked">
+           <bool>true</bool>
           </property>
          </widget>
         </item>

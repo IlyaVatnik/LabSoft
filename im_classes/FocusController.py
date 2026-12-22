@@ -156,6 +156,11 @@ class FocusController:
         m.nAvgBox.setValue(int(c['n_avg']))
         if c.get('test_pos_mm') is not None:
             m.glowTestPosBox.setValue(float(c['test_pos_mm']))
+        if hasattr(m, 'prongSepBox'):
+            m.prongSepBox.setValue(float(p['prong_sep_mm']))
+            m.prongOffsetBox.setValue(float(p['prong_offset_mm']))
+        if hasattr(m, 'focusCvCheckBox'):
+            m.focusCvCheckBox.setChecked(bool(c.get('cv_enabled', True)))
         self._update_scale_label()
 
     def _connect(self):
@@ -183,10 +188,26 @@ class FocusController:
                 (m.nAvgBox, lambda v: self._set_cfg('n_avg', int(v))),
                 (m.glowTestPosBox, lambda v: self._set_cfg('test_pos_mm', float(v)))):
             box.valueChanged.connect(setter)
+        if hasattr(m, 'prongSepBox'):
+            m.prongSepBox.valueChanged.connect(lambda v: self._set_param('prong_sep_mm', float(v)))
+            m.prongOffsetBox.valueChanged.connect(lambda v: self._set_param('prong_offset_mm', float(v)))
+        if hasattr(m, 'focusCvCheckBox'):
+            m.focusCvCheckBox.toggled.connect(self.toggle_cv)
 
     def _set_cfg(self, key, value):
         self.session.cfg[key] = value
         self.session.save()
+
+    def toggle_cv(self, on):
+        '''Image processing in the live preview on/off. The modes that need a
+        measurement (alignment, scan, glow, the check during burning and the
+        calibration buttons) always measure.'''
+        self._set_cfg('cv_enabled', bool(on))
+        if not on:
+            m = self.m
+            m.focusDeltaLabel.setText('—')
+            m.focusDeltaLabel.setStyleSheet('color: gray;')
+            m.focusAbsLabel.setText('Распознавание выключено: быстрый просмотр кадра')
 
     def _set_param(self, key, value):
         self.session.cfg['params'][key] = value
@@ -274,6 +295,11 @@ class FocusController:
                     gray = self.cam.grab(max(1, int(self.session.cfg['n_avg']) // 2))
                     res, delta = self.session.measure(gray)
                     self.sig.frame.emit(gray, res, delta, None)
+                elif not self.session.cfg.get('cv_enabled', True):
+                    # fast preview: the frame only, no image processing
+                    raw = self.cam.read_raw()
+                    self.sig.frame.emit(raw, None, float('nan'), None)
+                    time.sleep(0.01)
                 else:
                     raw = self.cam.read_raw()
                     res, delta = self.session.measure(GM.to_gray(raw))
