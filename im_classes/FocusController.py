@@ -238,6 +238,7 @@ class FocusController:
             else:
                 self.cam = GapCamera(index=idx, exposure=self.session.cfg.get('exposure_lit'))
             self.cam.open()
+            self.session.reset_scale()   # new camera position/zoom: new scale
         except Exception as exc:
             self.m.logWarningText('Камера не открылась: ' + str(exc))
             self.cam = None

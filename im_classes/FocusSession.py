@@ -42,6 +42,8 @@ DEFAULT_CONFIG = dict(
     k_lens_shift=None,       # mm/px from the 5 mm lens shift calibration
     lens_shift_mm=5.0,
     cv_enabled=True,         # image processing in the live preview
+    scale_avg_n=30,          # scale from the prong tips: median of the last N frames (0 = per frame)
+    scale_jump_rel=0.005,    # a steady change of the scale by more than this restarts the median
     params=dict(GM.DEFAULT_PARAMS),
 )
 
@@ -137,6 +139,8 @@ class FocusSession:
         self.glow = GlowState()
         self._glow_t0 = None
         self._calib_ref = None
+        self._k_hist = []            # recent scales from the prong tips
+        self._k_jumps = 0
 
     # -- parameters ------------------------------------------------------
 
@@ -173,11 +177,49 @@ class FocusSession:
         res = GM.measure(gray, self.params, hint=hint, beam_point=bp, axis_hint=self.axis_hint)
         self.last_frame = gray
         if res.ok:
+            self._smooth_scale(res)
             self.last = res
             if len(res.tips) == 2:
                 self.axis_hint = (res.mid.copy(), res.axis.copy())
             return res, res.d_mm - self.d0
         return res, float('nan')
+
+    def _smooth_scale(self, res):
+        '''Use the median scale of recent frames instead of this frame's one.
+
+        The scale comes from the separation of the prong tips (~1000 px). The
+        x of a rounded tip jitters by a few 0.1 px from frame to frame, which
+        alone moves d by ~5-10 um (t ~ 800 px times the relative jitter);
+        the template does not move relative to the camera, so its scale can
+        be averaged over frames. A steady change (the microscope moved)
+        restarts the median.'''
+        n = int(self.cfg.get('scale_avg_n') or 0)
+        k = res.k_tips
+        if n <= 1 or not np.isfinite(k) or not np.isfinite(res.k_mm_per_px) \
+                or abs(res.k_mm_per_px - k) > 1e-12:      # scale not from the tips
+            return
+        hist = self._k_hist
+        if hist:
+            med = float(np.median(hist))
+            if abs(k - med) > float(self.cfg.get('scale_jump_rel', 0.005)) * med:
+                self._k_jumps += 1
+                if self._k_jumps < 3:
+                    # a single odd frame: measure it with the median scale
+                    res.d_mm += res.t_px * (med - res.k_mm_per_px)
+                    res.k_mm_per_px = med
+                    res.warnings.append('scale of this frame differs from the recent ones')
+                    return
+                hist.clear()
+            self._k_jumps = 0
+        hist.append(k)
+        del hist[:-n]
+        k_use = float(np.median(hist))
+        res.d_mm += res.t_px * (k_use - res.k_mm_per_px)
+        res.k_mm_per_px = k_use
+
+    def reset_scale(self):
+        self._k_hist.clear()
+        self._k_jumps = 0
 
     def measure_avg(self, grab, n=None):
         '''Measure an averaged frame: grab(n) must return a float gray image.'''

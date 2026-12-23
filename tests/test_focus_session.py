@@ -202,3 +202,28 @@ def test_load_scan_csv_rejects_other_files(tmp_path):
     p.write_text('a;b\n1;2\n', encoding='utf-8')
     with pytest.raises(ValueError):
         load_scan_csv(str(p))
+
+
+def test_scale_median_over_frames():
+    '''The scale from the prong tips is the median of recent frames; a steady
+    change (microscope moved) restarts it, a single odd frame does not.'''
+    from types import SimpleNamespace as NS
+    s = FocusSession(config=load_config(None))
+
+    def res(k, t=800.0):
+        return NS(k_tips=k, k_mm_per_px=k, t_px=t, d_mm=t * k + 4.7, warnings=[])
+    ks = [0.03200, 0.03202, 0.03198, 0.03201, 0.03199]
+    for k in ks:
+        r = res(k)
+        s._smooth_scale(r)
+    assert r.k_mm_per_px == pytest.approx(np.median(ks))
+    # one odd frame: measured with the median, history kept
+    r = res(0.0330)
+    s._smooth_scale(r)
+    assert r.k_mm_per_px == pytest.approx(np.median(ks)) and len(s._k_hist) == 5
+    # a steady new scale (third frame in a row): history restarts
+    for _ in range(2):
+        r = res(0.0330)
+        s._smooth_scale(r)
+    assert r.k_mm_per_px == pytest.approx(0.0330) and len(s._k_hist) == 1
+    assert r.d_mm == pytest.approx(800 * 0.0330 + 4.7)
