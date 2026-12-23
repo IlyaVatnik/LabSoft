@@ -723,6 +723,8 @@ class FocusController:
         if not summary or summary.get('n', 0) == 0:
             self.m.focusVerdictLabel.setText('Прогон: нет достоверных точек')
             return
+        # the points were rescaled with one scale for the whole scan
+        self._scan_xy = [(p.x, p.delta_mm * 1000) for p in self.session.scan_points if p.ok]
         self._plot_scan(summary)
         text = self._summary_text(summary)
         self.m.focusVerdictLabel.setText(text)

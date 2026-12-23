@@ -227,3 +227,28 @@ def test_scale_median_over_frames():
         s._smooth_scale(r)
     assert r.k_mm_per_px == pytest.approx(0.0330) and len(s._k_hist) == 1
     assert r.d_mm == pytest.approx(800 * 0.0330 + 4.7)
+
+
+def test_delta_from_pixels_and_scan_rescale():
+    '''delta = (t - t0) * k when d0 was fixed with the same camera position;
+    after a scan all points use one median scale.'''
+    from types import SimpleNamespace as NS
+    s = FocusSession(config=load_config(None))
+    r0 = NS(ok=True, d_mm=800 * 0.03500 + 4.7, t_px=800.0, k_mm_per_px=0.03500)
+    s._store_d0(r0)
+    # the same t with a slightly different (noisy) scale: delta stays 0
+    r = NS(ok=True, d_mm=800 * 0.03505 + 4.7, t_px=800.0, k_mm_per_px=0.03505)
+    assert s.delta(r) == pytest.approx(0.0, abs=1e-12)
+    r = NS(ok=True, d_mm=0, t_px=810.0, k_mm_per_px=0.03505)
+    assert s.delta(r) == pytest.approx(10 * 0.03505)
+    # camera moved (scale 3 % off): back to d - d0
+    r = NS(ok=True, d_mm=900 * 0.0340 + 4.7, t_px=900.0, k_mm_per_px=0.0340)
+    assert s.delta(r) == pytest.approx(r.d_mm - s.d0)
+    # scan rescale: first point measured with a poor scale
+    from im_classes.FocusSession import ScanPoint
+    ks = [0.03530, 0.03500, 0.03501, 0.03499, 0.03500]
+    s.scan_points = [ScanPoint(x=i, ok=True, d_mm=800 * ks[i] + 4.7, delta_mm=0.0, t_px=800.0,
+                               k_tips=ks[i], k_mm_per_px=ks[i]) for i in range(5)]
+    s._rescale_scan()
+    assert all(p.k_mm_per_px == pytest.approx(0.03500) for p in s.scan_points)
+    assert all(abs(p.delta_mm) < 1e-9 for p in s.scan_points)

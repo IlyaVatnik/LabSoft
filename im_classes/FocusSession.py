@@ -113,6 +113,10 @@ class ScanPoint:
     n_valid: int = 0
     t: float = 0.0
     note: str = ''
+    t_px: float = float('nan')       # lens centre -> fiber, px
+    k_tips: float = float('nan')     # scale of this frame from the prong tips, mm/px
+    k_mm_per_px: float = float('nan')  # scale used
+    tips: tuple = ()
 
 
 @dataclass
@@ -181,7 +185,7 @@ class FocusSession:
             self.last = res
             if len(res.tips) == 2:
                 self.axis_hint = (res.mid.copy(), res.axis.copy())
-            return res, res.d_mm - self.d0
+            return res, self.delta(res)
         return res, float('nan')
 
     def _smooth_scale(self, res):
@@ -221,6 +225,22 @@ class FocusSession:
         self._k_hist.clear()
         self._k_jumps = 0
 
+    def delta(self, res):
+        '''delta = d - d0. When d0 was fixed with the same camera position
+        (scale within scale_jump_rel), it is computed as (t - t0) * k: an
+        error of the scale at the moment of fixing then does not shift delta.'''
+        t0, k0 = self.cfg.get('d0_t_px'), self.cfg.get('d0_k_mm_per_px')
+        k = res.k_mm_per_px
+        if t0 is not None and k0 and np.isfinite(k) and np.isfinite(res.t_px) \
+                and abs(k - k0) <= float(self.cfg.get('scale_jump_rel', 0.005)) * k0:
+            return (res.t_px - float(t0)) * k
+        return res.d_mm - self.d0
+
+    def _store_d0(self, res):
+        self.cfg['d0_mm'] = float(res.d_mm)
+        self.cfg['d0_t_px'] = float(res.t_px)
+        self.cfg['d0_k_mm_per_px'] = float(res.k_mm_per_px)
+
     def measure_avg(self, grab, n=None):
         '''Measure an averaged frame: grab(n) must return a float gray image.'''
         n = int(n or self.cfg['n_avg'])
@@ -230,13 +250,15 @@ class FocusSession:
         res = res or self.last
         if res is None or not res.ok:
             raise ValueError('нет достоверного измерения')
-        self.cfg['d0_mm'] = float(res.d_mm)
+        self._store_d0(res)
         self._clear_glow_record()     # d0 is no longer the glow focus
         self.save()
         return self.cfg['d0_mm']
 
     def reset_focus(self):
         self.cfg['d0_mm'] = None
+        self.cfg['d0_t_px'] = None
+        self.cfg['d0_k_mm_per_px'] = None
         self._clear_glow_record()
         self.save()
 
@@ -313,6 +335,8 @@ class FocusSession:
             if res.ok:
                 pt.d_mm, pt.delta_mm = res.d_mm, delta
                 pt.resid_px, pt.n_valid = res.fiber.resid_px, res.fiber.n_valid
+                pt.t_px, pt.k_tips, pt.k_mm_per_px = res.t_px, res.k_tips, res.k_mm_per_px
+                pt.tips = tuple(tuple(map(float, q)) for q in res.tips)
                 if ref_mid is None:
                     ref_mid = res.mid.copy()
                 else:
@@ -332,10 +356,31 @@ class FocusSession:
                 if log:
                     log('Вне допуска в точке %.3f мм, прогон остановлен' % x, True)
                 break
+        self._rescale_scan()
         good = [p for p in self.scan_points if p.ok]
         self.summary = GM.scan_summary([p.x for p in good], [p.delta_mm for p in good], tol)
         self.summary['n_total'] = len(self.scan_points)
         return self.summary
+
+    def _rescale_scan(self):
+        '''Recompute d of all scan points with one scale: the median of the
+        tip scales over the scan. At the start of a scan the running median
+        may hold only a few frames (e.g. after the fast preview), so the
+        first points would be noisier than the rest.'''
+        good = [p for p in self.scan_points if p.ok and np.isfinite(p.k_tips)
+                and np.isfinite(p.k_mm_per_px) and np.isfinite(p.t_px)]
+        if len(good) < 3 or int(self.cfg.get('scale_avg_n') or 0) <= 1:
+            return
+        ks = np.array([p.k_tips for p in good])
+        k = float(np.median(ks))
+        rel = float(self.cfg.get('scale_jump_rel', 0.005))
+        if np.any(np.abs(ks - k) > 4 * rel * k):
+            return      # the camera moved during the scan: keep per-point values
+        for p in good:
+            p.d_mm += p.t_px * (k - p.k_mm_per_px)
+            p.k_mm_per_px = k
+            fake = type('R', (), dict(k_mm_per_px=k, t_px=p.t_px, d_mm=p.d_mm))()
+            p.delta_mm = self.delta(fake)
 
     def _keep_worst(self, x, gray, err, keep=1):
         self.scan_frames[x] = (err, gray)
@@ -350,11 +395,15 @@ class FocusSession:
         csv_path = os.path.join(folder, 'focus_scan_%s.csv' % stamp)
         with open(csv_path, 'w', newline='', encoding='utf-8') as f:
             w = csv.writer(f, delimiter=';')
-            w.writerow(['x_mm', 'd_mm', 'delta_um', 'resid_px', 'n_valid', 'time', 'note'])
+            w.writerow(['x_mm', 'd_mm', 'delta_um', 'resid_px', 'n_valid', 'time', 'note',
+                        't_px', 'k_frame_um_px', 'k_used_um_px', 'tip1_x', 'tip1_y', 'tip2_x', 'tip2_y'])
             for p in self.scan_points:
+                tips = [v for q in sorted(p.tips) for v in q] if len(p.tips) == 2 else [float('nan')] * 4
                 w.writerow(['%.4f' % p.x, '%.4f' % p.d_mm, '%.1f' % (p.delta_mm * 1000),
                             '%.3f' % p.resid_px, p.n_valid,
-                            time.strftime('%H:%M:%S', time.localtime(p.t)), p.note])
+                            time.strftime('%H:%M:%S', time.localtime(p.t)), p.note,
+                            '%.2f' % p.t_px, '%.3f' % (p.k_tips * 1000), '%.3f' % (p.k_mm_per_px * 1000)]
+                           + ['%.2f' % v for v in tips])
             if self.summary:
                 w.writerow([])
                 for k, v in self.summary.items():
@@ -422,7 +471,7 @@ class FocusSession:
         '''After the lighting is back: d0 = current d, beam point = glow spot.'''
         if res is None or not res.ok:
             raise ValueError('нет достоверного измерения с подсветкой')
-        self.cfg['d0_mm'] = float(res.d_mm)
+        self._store_d0(res)
         fin = getattr(self, '_glow_final', None)
         if fin is None and self.glow is not None and self.glow.history:
             self.glow_stop()

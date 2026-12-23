@@ -125,6 +125,23 @@ def _background(gray, size):
     return cv2.blur(gray, (size, size))
 
 
+def bright_objects_mask(gray, margin_px=15):
+    '''Large bright objects (the fork, foil) plus a margin. The fiber next to
+    them is lit by their reflections and shows side glints that shift its
+    apparent position, so profiles there are not used for the fiber.'''
+    g8 = np.clip(gray, 0, 255).astype(np.uint8)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+    opened = cv2.morphologyEx(g8, cv2.MORPH_OPEN, k)   # thin fiber removed
+    med = float(np.median(g8))
+    hi = float(np.percentile(g8, 99.5))
+    thr = max(40.0, med + 0.35 * (hi - med))
+    mask = (opened > thr).astype(np.uint8)
+    if margin_px > 0:
+        d = 2 * int(margin_px) + 1
+        mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d)))
+    return mask.astype(bool)
+
+
 def _subpixel_peak(arr, i):
     if 0 < i < len(arr) - 1:
         a, b, c = arr[i - 1], arr[i], arr[i + 1]
@@ -155,7 +172,7 @@ def _robust_line(t, o, w=None, n_iter=4):
 # --------------------------------------------------------------------------
 # fiber
 
-def _fit_fiber_along(dev, c, e, t_range, half, step=2.0, fix_direction=False):
+def _fit_fiber_along(dev, c, e, t_range, half, step=2.0, fix_direction=False, exclude=None):
     '''Sample profiles across the line (c, e) for t in t_range, refit the line.'''
     n = np.array([-e[1], e[0]])
     ts = np.arange(t_range[0], t_range[1], step)
@@ -163,6 +180,11 @@ def _fit_fiber_along(dev, c, e, t_range, half, step=2.0, fix_direction=False):
     pts = c[None, None, :] + ts[:, None, None] * e[None, None, :] + offs[None, :, None] * n[None, None, :]
     h, w = dev.shape
     inside = ((pts[..., 0] >= 0) & (pts[..., 0] <= w - 1) & (pts[..., 1] >= 0) & (pts[..., 1] <= h - 1)).all(1)
+    if exclude is not None:
+        ctr = c[None, :] + ts[:, None] * e[None, :]
+        xi = np.clip(np.round(ctr[:, 0]).astype(int), 0, w - 1)
+        yi = np.clip(np.round(ctr[:, 1]).astype(int), 0, h - 1)
+        inside &= ~exclude[yi, xi]
     prof = map_coordinates(dev, [pts[..., 1].ravel(), pts[..., 0].ravel()], order=1, mode='nearest')
     prof = prof.reshape(len(ts), len(offs))
     # smooth across and along the fiber before taking |.|: a 2-4 px wide
@@ -246,7 +268,7 @@ def _line_extent(c, e, shape):
     return ts[1], ts[2]  # middle two intersections bound the inside segment
 
 
-def fit_fiber(gray, c, e, params=None, t_range=None, fix_direction=False):
+def fit_fiber(gray, c, e, params=None, t_range=None, fix_direction=False, exclude=None):
     '''Refine a fiber line near (c, e). Returns FiberLine or None.'''
     p = dict(DEFAULT_PARAMS, **(params or {}))
     dev = gray - _background(gray, p['bg_blur_px'])
@@ -259,7 +281,7 @@ def fit_fiber(gray, c, e, params=None, t_range=None, fix_direction=False):
     line = None
     half = p['profile_half_px']
     for _ in range(3):
-        new = _fit_fiber_along(dev, c, e, t_range, half, fix_direction=fix_direction)
+        new = _fit_fiber_along(dev, c, e, t_range, half, fix_direction=fix_direction, exclude=exclude)
         if new is None:
             break
         # keep the same parametrisation origin: project old c onto the new line
@@ -366,11 +388,12 @@ def _template_side(gray, fiber, p):
     return 1 if max(d) > -min(d) else -1
 
 
-def _tip_subpixel(rot, front, i, thr, sign, half_cols=80, depth_px=6.0):
+def _tip_subpixel(rot, front, i, thr, sign, half_cols=80, depth_px=6.0, area_depth_px=8.0):
     '''Sub-pixel tip of a prong in the rotated frame (fiber below, rows grow
     toward the fiber). Per column, the 50 % crossing of the edge is found by
-    linear interpolation; the tip is the vertex of a parabola fitted to the
-    front edge near its extreme (or the centroid of a flat front).'''
+    linear interpolation; y of the tip is the vertex of a parabola fitted to
+    the front edge near its extreme, x is the centroid of the prong area
+    within area_depth_px of its end.'''
     h, w = rot.shape
     cols = np.arange(max(1, i - half_cols), min(w - 1, i + half_cols + 1))
     edges = np.full(len(cols), np.nan)
@@ -387,16 +410,28 @@ def _tip_subpixel(rot, front, i, thr, sign, half_cols=80, depth_px=6.0):
     if ok.sum() < 3:
         return None
     emax = np.nanmax(edges)
+    # y: vertex of a parabola through the edge near its extreme
     sel = ok & (edges >= emax - depth_px)
     x, y = cols[sel].astype(float), edges[sel]
+    y_tip = None
     if sel.sum() >= 5:
         c2, c1, c0 = np.polyfit(x - x.mean(), y, 2)
         if c2 < -1e-3:
             xv = -c1 / (2 * c2)
             if abs(xv) <= (x.max() - x.min()) / 2 + 1:
-                return float(x.mean() + xv), float(c0 - c1 * c1 / (4 * c2))
-    flat = ok & (edges >= emax - 1.5)
-    return float(cols[flat].mean()), float(edges[flat].mean())
+                y_tip = float(c0 - c1 * c1 / (4 * c2))
+    if y_tip is None:
+        y_tip = float(edges[ok & (edges >= emax - 1.5)].mean())
+    # x: centroid of the prong area within area_depth_px of its end. The
+    # extreme point of a rounded or blunt prong is ill-defined along the
+    # fiber (it jitters by ~1 px), the area centroid averages many columns.
+    # For an asymmetric prong it is off its extreme point by a constant,
+    # which does not change delta.
+    wts = np.where(ok, np.clip(edges - (emax - area_depth_px), 0, None), 0.0)
+    if wts.sum() <= 0:
+        return None
+    x_tip = float((cols * wts).sum() / wts.sum())
+    return x_tip, y_tip
 
 
 def find_tips(gray, fiber, params=None):
@@ -643,10 +678,20 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
 
     # local refit of the fiber around the beam point
     centre = np.asarray(beam_point, float) if beam_point is not None else cross
-    half_px = p['local_half_mm'] / k
+    # profiles next to bright objects (the fork) are not used; if too few
+    # are left near the centre, the window is widened
     tc = float(np.dot(centre - fiber.c, fiber.e))
-    local = fit_fiber(gray, fiber.c, fiber.e, p, t_range=(tc - half_px, tc + half_px),
-                      fix_direction=True)
+    excl = bright_objects_mask(gray) if p.get('exclude_bright', True) else None
+    local = None
+    for widen in (1, 2, 4):
+        half_px = widen * p['local_half_mm'] / k
+        local = fit_fiber(gray, fiber.c, fiber.e, p, t_range=(tc - half_px, tc + half_px),
+                          fix_direction=True, exclude=excl)
+        if local is not None and local.n_valid >= 20:
+            if widen > 1:
+                res.warnings.append('fiber near a bright object: fitted over +-%.1f mm'
+                                    % (widen * p['local_half_mm']))
+            break
     if local is not None and local.n_valid >= 10:
         res.fiber = local
         cross2, t2 = cross_with(local)
