@@ -24,6 +24,11 @@ The program to make impulses.
 
 * **Laser ON/OFF** button (next to *Shutter* in the anneal box) switches the CO2 laser on with
   the power from *Laser power*.
+* **Laser power** line above the tabs shows the power measured by the closed loop sensor of the
+  laser (read from UC-2000 twice a second), in % of the rated power and in W, and the setpoint.
+  The sensor is before the shutter, so the value does not depend on the shutter state. Orange —
+  the measured power does not follow the setpoint. Rated power (25 W for 48-2) is `RATED_POWER_W`
+  in `im_classes/LaserPowerMonitor.py`.
 * **«Фокус» tab** — lens–fiber focus control with the USB microscope (Levenhuk Discovery Artisan 32)
   and the printed reference template on the RSP1/M mount. See
   *ТЗ модуль контроля зазора линза–волокно для ImpulseMaker.md*. In short:
