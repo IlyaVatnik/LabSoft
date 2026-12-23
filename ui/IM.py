@@ -21,6 +21,9 @@ class Ui_MainWindow(object):
         MainWindow.setStatusTip("")
         self.centralwidget = QtWidgets.QWidget(MainWindow)
         self.centralwidget.setObjectName("centralwidget")
+        self.laserPowerLabel = QtWidgets.QLabel(self.centralwidget)
+        self.laserPowerLabel.setGeometry(QtCore.QRect(240, 8, 541, 28))
+        self.laserPowerLabel.setObjectName("laserPowerLabel")
         self.ConnectionBox = QtWidgets.QGroupBox(self.centralwidget)
         self.ConnectionBox.setGeometry(QtCore.QRect(10, 20, 211, 121))
         self.ConnectionBox.setObjectName("ConnectionBox")
@@ -708,6 +711,7 @@ class Ui_MainWindow(object):
     def retranslateUi(self, MainWindow):
         _translate = QtCore.QCoreApplication.translate
         MainWindow.setWindowTitle(_translate("MainWindow", "Impulse maker"))
+        self.laserPowerLabel.setText(_translate("MainWindow", "Laser power: —"))
         self.ConnectionBox.setTitle(_translate("MainWindow", "Connection"))
         self.AutoDetectButton.setText(_translate("MainWindow", "AutoDetect"))
         self.manualConnectionBox.setText(_translate("MainWindow", "Manual"))

@@ -29,6 +29,19 @@
    <string/>
   </property>
   <widget class="QWidget" name="centralwidget">
+   <widget class="QLabel" name="laserPowerLabel">
+    <property name="geometry">
+     <rect>
+      <x>240</x>
+      <y>8</y>
+      <width>541</width>
+      <height>28</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>Laser power: —</string>
+    </property>
+   </widget>
    <widget class="QGroupBox" name="ConnectionBox">
     <property name="geometry">
      <rect>

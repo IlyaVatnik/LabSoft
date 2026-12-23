@@ -10,6 +10,7 @@ import json
 
 from im_classes.CustomTable import CustomTable
 from im_classes.FocusController import FocusController
+from im_classes.LaserPowerMonitor import LaserPowerMonitor
 from common.Common import Worker, CommonClass, resource_path
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT as NavigationToolbar
@@ -113,6 +114,11 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         focusLayout.addWidget(self.focusCanvas)
         self.focus = FocusController(self, self.focusCanvas,
                                      config_path='focus_config.json')
+
+        # measured laser power above the tabs (closed loop sensor of the laser)
+        self.laserPower = LaserPowerMonitor(self, self.laserPowerLabel)
+        if not DEBUG:
+            self.laserPower.start()
 
         # resizable window: the tabs and the log grow, the left column stays
         self._baseGeometry = {w: w.geometry() for w in (self.tabWidget, self.LogBox, self.LogField)}
@@ -413,6 +419,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             end_pos = self.annealStopPos.value()
             Anneal_number = self.Anneal_number.value()
 
+            self.Laser.setMode('MANCLOSED')
             self.Laser.setPower(self.annealPowerBox.value())
             self.Shutter.setMode(1)
             if self.Shutter.getToggle() == "1":
@@ -1074,6 +1081,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             self.focus.shutdown()
         except Exception:
             pass
+        self.laserPower.stop()
         if self.laserIsOn:
             try:
                 self.Laser.setOff()
