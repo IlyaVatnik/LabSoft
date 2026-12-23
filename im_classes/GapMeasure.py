@@ -178,7 +178,12 @@ def _fit_fiber_along(dev, c, e, t_range, half, step=2.0, fix_direction=False):
         p = prof[i]
         j = int(np.argmax(p))
         tails = np.concatenate([p[:3], p[-3:]])
-        noise = np.median(np.abs(p - np.median(p))) * 1.4826 + 1e-3
+        # noise from the profile outside the peak: for a short profile and a
+        # wide (defocused) fiber the peak would inflate it
+        rest = np.concatenate([p[:max(0, j - 4)], p[j + 5:]])
+        if len(rest) < 6:
+            rest = p
+        noise = np.median(np.abs(rest - np.median(rest))) * 1.4826 + 1e-3
         base = np.median(tails)
         if 4 <= j <= len(p) - 5 and p[j] - base > 4 * noise:
             # centre of mass of the peak: unlike a parabola it does not lock
@@ -263,39 +268,50 @@ def fit_fiber(gray, c, e, params=None, t_range=None, fix_direction=False):
         e = new.e
         line = FiberLine(c=c, e=e, resid_px=new.resid_px, n_valid=new.n_valid,
                          n_total=new.n_total, contrast=new.contrast, width_px=new.width_px)
-        half = max(6, int(round(half * 0.75)))
+        half = max(9, int(round(half * 0.75)))
     return line
 
 
-def fiber_candidates(gray, max_candidates=5):
-    '''Long thin straight structures (Hough on top-hat/black-hat), longest first.'''
+def fiber_candidates(gray, max_candidates=8, low=False):
+    '''Long thin straight structures (Hough on top-hat/black-hat), longest first.
+
+    low=False: thresholds at high percentiles of the ridge image. low=True:
+    thresholds set by its noise -- bright textured objects in the frame (the
+    fork, the foil) push the percentiles up, and a faint fiber shows up only
+    there (slower: more pixels go to Hough).'''
     g8 = np.clip(gray, 0, 255).astype(np.uint8)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
     ridge = np.maximum(cv2.morphologyEx(g8, cv2.MORPH_TOPHAT, k),
                        cv2.morphologyEx(g8, cv2.MORPH_BLACKHAT, k)).astype(np.float32)
     h, w = gray.shape
+    med = float(np.median(ridge))
+    mad = float(np.median(np.abs(ridge - med))) + 0.5
+    if not low:
+        thresholds = [max(6.0, float(np.percentile(ridge, q))) for q in (99.5, 99.0, 98.0)]
+    else:
+        thresholds = [max(6.0, med + 8 * mad), max(6.0, med + 5 * mad)]
     out = []
-    for pct in (99.5, 99.0, 98.0):
-        thr = max(6.0, float(np.percentile(ridge, pct)))
+    for thr in sorted(set(thresholds), reverse=True):
         mask = (ridge > thr).astype(np.uint8) * 255
         lines = cv2.HoughLinesP(mask, 1, np.pi / 720, threshold=60,
                                 minLineLength=int(0.2 * max(h, w)), maxLineGap=25)
-        if lines is not None:
-            L = lines.reshape(-1, 4).astype(float)
-            lens = np.hypot(L[:, 2] - L[:, 0], L[:, 3] - L[:, 1])
-            for i in np.argsort(-lens):
-                x0, y0, x1, y1 = L[i]
-                c = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
-                e = np.array([x1 - x0, y1 - y0]) / lens[i]
-                # skip near-duplicates
-                if any(abs(np.dot(c - cc, np.array([-ee[1], ee[0]]))) < 8 and abs(np.dot(e, ee)) > 0.995
-                       for cc, ee in out):
-                    continue
-                out.append((c, e))
-                if len(out) >= max_candidates:
-                    return out
-        if out:
-            return out
+        if lines is None:
+            continue
+        L = lines.reshape(-1, 4).astype(float)
+        lens = np.hypot(L[:, 2] - L[:, 0], L[:, 3] - L[:, 1])
+        n_here = 0
+        for i in np.argsort(-lens):
+            x0, y0, x1, y1 = L[i]
+            c = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+            e = np.array([x1 - x0, y1 - y0]) / lens[i]
+            # skip near-duplicates
+            if any(abs(np.dot(c - cc, np.array([-ee[1], ee[0]]))) < 8 and abs(np.dot(e, ee)) > 0.995
+                   for cc, ee in out):
+                continue
+            out.append((c, e))
+            n_here += 1
+            if n_here >= max_candidates:
+                break
     return out
 
 
@@ -304,18 +320,34 @@ def find_fiber(gray, params=None, hint=None):
     p = dict(DEFAULT_PARAMS, **(params or {}))
     if hint is not None:
         line = fit_fiber(gray, hint.c, hint.e, p)
-        if line is not None and line.n_valid >= 0.5 * max(1, line.n_total) and line.resid_px < 1.5:
+        if line is not None and line.n_valid >= 0.5 * max(1, line.n_total) and line.resid_px < 3.0:
             return line
     best, best_score = None, -1.0
-    for c, e in fiber_candidates(gray):
+    cands = fiber_candidates(gray)
+    tried_low = False
+    while True:
+        best, best_score = _best_fiber(gray, cands, p)
+        if best is not None or tried_low:
+            return best
+        cands = fiber_candidates(gray, low=True)
+        tried_low = True
+
+
+def _best_fiber(gray, cands, p):
+    best, best_score = None, -1.0
+    for c, e in cands:
         line = fit_fiber(gray, c, e, p)
         if line is None or not np.isfinite(line.resid_px):
+            continue
+        # a fiber is seen along most of its length; an edge of the fork or a
+        # scratch fits only over a short piece
+        if line.n_valid < 0.4 * max(1, line.n_total):
             continue
         thin = 1.0 if not np.isfinite(line.width_px) else 1.0 / max(1.0, line.width_px / 6.0)
         score = line.n_valid * line.contrast * thin / (0.2 + line.resid_px)
         if score > best_score:
             best, best_score = line, score
-    return best
+    return best, best_score
 
 
 # --------------------------------------------------------------------------

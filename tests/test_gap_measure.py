@@ -207,3 +207,17 @@ def test_prongs_without_body():
     img, f = _template_frame(60, body=False, centers=(200, 1100))
     tips, info = G.find_tips(img, f)
     assert len(tips) == 2, info
+
+
+def test_faint_bent_fiber_between_bright_forks():
+    '''Frame of 2026-12-23: a faint, slightly bent fiber between two bright
+    fork holders. The fork edge used to be taken for the fiber, and the right
+    prong was then searched relative to a wrong line.'''
+    img = cv2.imread(os.path.join(DATA, 'lit_template_fork_20261223.png'))
+    res = G.measure(G.to_gray(img))
+    assert res.ok, res.reason
+    assert abs(res.fiber.angle_deg() - 2.7) < 1.0
+    (x1, y1), (x2, y2) = sorted(res.tips)
+    assert abs(x1 - 87) < 4 and abs(y1 - 217) < 4
+    assert abs(x2 - 1122) < 4 and abs(y2 - 262) < 4
+    assert not any('local fiber fit failed' in w for w in res.warnings)
