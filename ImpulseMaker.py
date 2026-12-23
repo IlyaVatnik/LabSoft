@@ -11,6 +11,7 @@ import json
 from im_classes.CustomTable import CustomTable
 from im_classes.FocusController import FocusController
 from im_classes.LaserPowerMonitor import LaserPowerMonitor
+from im_classes.PulseDuration import correctedOpenTime, isUnchecked
 from common.Common import Worker, CommonClass, resource_path
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT as NavigationToolbar
@@ -83,6 +84,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.tableWidget = CustomTable(self.tab)
         self.setupButtons()
         self.setupBox()
+        self.setupPowerCorrection()
 
         # Start to detect equipment
         if not DEBUG:
@@ -230,6 +232,8 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.powerSpinBox.setEnabled(blk)
         self.openSpinBox.setEnabled(blk)
         self.periodSpinBox.setEnabled(blk)
+        self.powerCalibrationBox.setEnabled(blk)
+        self.powerTodayBox.setEnabled(blk)
         self.saveButton.setEnabled(blk)
         # Start/Stop and Pause/Resume controls
         paused = (not flag) and (self._process_state is not None)
@@ -237,6 +241,32 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.startButton.setText("Start" if (not flag and not paused) else "Stop")
         self.pauseButton.setEnabled(flag or paused)
         self.pauseButton.setText("Resume" if paused else "Pause")
+
+    def setupPowerCorrection(self):
+        '''Fields with the laser power at the calibration and today, see im_classes/PulseDuration.py'''
+        # today's power is not restored on purpose: it has to be measured before the writing
+        self.powerCalibrationBox.setValue(
+            QtCore.QSettings('LabSoft', 'ImpulseMaker').value('power_calibration_W', 0.0, type=float))
+        self.powerCalibrationBox.valueChanged.connect(
+            lambda value: QtCore.QSettings('LabSoft', 'ImpulseMaker').setValue('power_calibration_W', value))
+        for box in (self.powerCalibrationBox, self.powerTodayBox, self.openSpinBox):
+            box.valueChanged.connect(self.showCorrectedTime)
+        self.showCorrectedTime()
+
+    def showCorrectedTime(self):
+        P_cal, P_today = self.powerCalibrationBox.value(), self.powerTodayBox.value()
+        warning = False
+        if not P_cal or not P_today:
+            text = 'Длительность без поправки'
+        else:
+            try:
+                nominal = self.openSpinBox.value()
+                text = 'Затвор: %d → %d мс' % (nominal, correctedOpenTime(nominal, P_cal, P_today))
+                warning = isUnchecked(P_cal, P_today)
+            except ValueError:
+                text, warning = 'Разница больше 20 %', True
+        self.correctedTimeLabel.setText(text)
+        self.correctedTimeLabel.setStyleSheet('color: #d06000;' if warning else '')
 
     def setupButtons(self):
         '''Connect all buttons to their functions'''
@@ -514,6 +544,18 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             Tperiod = self.periodSpinBox.value()
             self.isNotStarted.clear()
 
+            # open time for the laser power of the day (P^2*t as at the calibration)
+            P_cal, P_today = self.powerCalibrationBox.value(), self.powerTodayBox.value()
+            Topen_used = correctedOpenTime(Topen, P_cal, P_today)
+            if Topen_used != Topen and Topen_used >= Tperiod:
+                raise ValueError('corrected shutter open time %d ms is not shorter than the period' % Topen_used)
+            if P_cal and P_today:
+                self.logText("Laser power %.3f W, at the calibration %.3f W: shutter open time %d ms instead of %d ms"
+                             % (P_today, P_cal, Topen_used, Topen))
+                if isUnchecked(P_cal, P_today):
+                    self.logWarningText("The power differs from the calibration by more than 5 %: "
+                                        "the correction was not checked in this range")
+
             # predicted processing time of every step: laser shots plus the pause
             # taken at the points where the processing direction changes
             step_durations = []
@@ -526,6 +568,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
 
             # Resume a previously stopped modification if neither the points
             # table nor the process parameters have been changed since then.
+            # (the set open time is compared: measuring the power again keeps the progress)
             params_sig = (self.comboBox_proccesing_type.currentText(),
                           power, Topen, Tperiod)
             resume = self._process_state
@@ -602,8 +645,8 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
                 if t[1] > shots_done:
                     self.Shutter.setMode(4)
                     self.Shutter.setRepeat(1)
-                    self.Shutter.setOpenTime(Topen)
-                    self.Shutter.setCloseTime(Tperiod - Topen)
+                    self.Shutter.setOpenTime(Topen_used)
+                    self.Shutter.setCloseTime(Tperiod - Topen_used)
                     shots_t0 = time.time()
                     for shot in range(shots_done, t[1]):
                         if self.isNotStarted.isSet():

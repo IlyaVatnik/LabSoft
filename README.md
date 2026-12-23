@@ -29,6 +29,12 @@ The program to make impulses.
   The sensor is before the shutter, so the value does not depend on the shutter state. Orange —
   the measured power does not follow the setpoint. Rated power (25 W for 48-2) is `RATED_POWER_W`
   in `im_classes/LaserPowerMonitor.py`.
+* **P калибр. / P сегодня** (main tab) — mean laser power measured with an external meter
+  (same place, warmed-up laser) at the ERV calibration and before the writing. At *Start* the shutter
+  open time becomes *Shutter opened* × (P calibration / P today)², which keeps the modification dose
+  (P²·t, not the energy). *Shutter opened* stays the calibration one, also in `.ims`. No correction if
+  either field is empty; the calibration power is remembered, today's one is not. Law and limits:
+  `im_classes/PulseDuration.py`.
 * **«Фокус» tab** — lens–fiber focus control with the USB microscope (Levenhuk Discovery Artisan 32)
   and the printed reference template on the RSP1/M mount. See
   *ТЗ модуль контроля зазора линза–волокно для ImpulseMaker.md*. In short:

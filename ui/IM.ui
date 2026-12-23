@@ -13,7 +13,7 @@
   <property name="minimumSize">
    <size>
     <width>800</width>
-    <height>600</height>
+    <height>680</height>
    </size>
   </property>
   <property name="acceptDrops">
@@ -574,6 +574,95 @@
       </property>
       <property name="text">
        <string>Проверять фокус при прожиге</string>
+      </property>
+     </widget>
+     <widget class="QLabel" name="powerCalibrationLabel">
+      <property name="geometry">
+       <rect>
+        <x>325</x>
+        <y>357</y>
+        <width>135</width>
+        <height>20</height>
+       </rect>
+      </property>
+      <property name="text">
+       <string>P калибр., Вт</string>
+      </property>
+     </widget>
+     <widget class="QDoubleSpinBox" name="powerCalibrationBox">
+      <property name="geometry">
+       <rect>
+        <x>462</x>
+        <y>357</y>
+        <width>68</width>
+        <height>20</height>
+       </rect>
+      </property>
+      <property name="toolTip">
+       <string>Средняя мощность, измеренная внешним измерителем при калибровке ERV(N). Запоминается</string>
+      </property>
+      <property name="specialValueText">
+       <string>—</string>
+      </property>
+      <property name="decimals">
+       <number>3</number>
+      </property>
+      <property name="maximum">
+       <double>100.000000000000000</double>
+      </property>
+      <property name="singleStep">
+       <double>0.010000000000000</double>
+      </property>
+     </widget>
+     <widget class="QLabel" name="powerTodayLabel">
+      <property name="geometry">
+       <rect>
+        <x>325</x>
+        <y>379</y>
+        <width>135</width>
+        <height>20</height>
+       </rect>
+      </property>
+      <property name="text">
+       <string>P сегодня, Вт</string>
+      </property>
+     </widget>
+     <widget class="QDoubleSpinBox" name="powerTodayBox">
+      <property name="geometry">
+       <rect>
+        <x>462</x>
+        <y>379</y>
+        <width>68</width>
+        <height>20</height>
+       </rect>
+      </property>
+      <property name="toolTip">
+       <string>Средняя мощность перед записью: тем же измерителем, в том же месте, после прогрева лазера. После перезапуска программы вводится заново</string>
+      </property>
+      <property name="specialValueText">
+       <string>—</string>
+      </property>
+      <property name="decimals">
+       <number>3</number>
+      </property>
+      <property name="maximum">
+       <double>100.000000000000000</double>
+      </property>
+      <property name="singleStep">
+       <double>0.010000000000000</double>
+      </property>
+     </widget>
+     <widget class="QLabel" name="correctedTimeLabel">
+      <property name="geometry">
+       <rect>
+        <x>325</x>
+        <y>400</y>
+        <width>205</width>
+        <height>18</height>
+       </rect>
+      </property>
+      <property name="text">
+       <string/>
       </property>
      </widget>
      <widget class="QWidget" name="formLayoutWidget_3">
