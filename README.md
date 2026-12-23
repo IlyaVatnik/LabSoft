@@ -34,8 +34,9 @@ The program to make impulses.
      shows δ(x), the lens shift to recommend and the fiber tilt. *Сохранить* writes CSV + PNG.
   4. *Проверять фокус при прожиге* (main tab) checks the focus before shots in each point.
   *Распознавание на кадре* off — fast camera preview without image processing (alignment, scan,
-  glow and the check during burning still measure). *Между кончиками* / *Вынос кончиков* —
-  geometry of the template prongs (any pointed shape of any size works; both tips must be in the frame).
+  glow and the check during burning still measure). Template geometry is set in `focus_config.json`
+  → `params`: `prong_sep_mm` (distance between the prong tips) and `prong_offset_mm` (tips from the
+  flat face of the mount); any pointed prongs of any size work, both tips must be in the frame.
   Settings are kept in `focus_config.json`. Image processing: `im_classes/GapMeasure.py`,
   logic: `im_classes/FocusSession.py`, GUI: `im_classes/FocusController.py`.
   Tests: `python -m pytest tests`.

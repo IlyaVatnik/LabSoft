@@ -156,9 +156,6 @@ class FocusController:
         m.nAvgBox.setValue(int(c['n_avg']))
         if c.get('test_pos_mm') is not None:
             m.glowTestPosBox.setValue(float(c['test_pos_mm']))
-        if hasattr(m, 'prongSepBox'):
-            m.prongSepBox.setValue(float(p['prong_sep_mm']))
-            m.prongOffsetBox.setValue(float(p['prong_offset_mm']))
         if hasattr(m, 'focusCvCheckBox'):
             m.focusCvCheckBox.setChecked(bool(c.get('cv_enabled', True)))
         self._update_scale_label()
@@ -188,9 +185,6 @@ class FocusController:
                 (m.nAvgBox, lambda v: self._set_cfg('n_avg', int(v))),
                 (m.glowTestPosBox, lambda v: self._set_cfg('test_pos_mm', float(v)))):
             box.valueChanged.connect(setter)
-        if hasattr(m, 'prongSepBox'):
-            m.prongSepBox.valueChanged.connect(lambda v: self._set_param('prong_sep_mm', float(v)))
-            m.prongOffsetBox.valueChanged.connect(lambda v: self._set_param('prong_offset_mm', float(v)))
         if hasattr(m, 'focusCvCheckBox'):
             m.focusCvCheckBox.toggled.connect(self.toggle_cv)
 
