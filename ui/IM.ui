@@ -1026,7 +1026,7 @@ p, li { white-space: pre-wrap; }
         <x>5</x>
         <y>0</y>
         <width>225</width>
-        <height>76</height>
+        <height>132</height>
        </rect>
       </property>
       <property name="title">
@@ -1038,7 +1038,7 @@ p, li { white-space: pre-wrap; }
          <x>8</x>
          <y>16</y>
          <width>212</width>
-         <height>56</height>
+         <height>112</height>
         </rect>
        </property>
        <layout class="QGridLayout" name="focusCameraLayout">
@@ -1108,6 +1108,36 @@ p, li { white-space: pre-wrap; }
           </property>
          </widget>
         </item>
+        <item row="2" column="0">
+         <widget class="QLabel" name="focusGainLabel">
+          <property name="text">
+           <string>Усиление</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <widget class="QSpinBox" name="focusGainBox">
+          <property name="toolTip">
+           <string>Усиление (ISO) кадра с подсветкой, единицы драйвера; для «Свечения» — gain_glow в focus_config.json</string>
+          </property>
+          <property name="minimum">
+           <number>0</number>
+          </property>
+          <property name="maximum">
+           <number>10000</number>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="0" colspan="3">
+         <widget class="QPushButton" name="focusDriverSettingsButton">
+          <property name="toolTip">
+           <string>Окно настроек драйвера камеры: экспозиция, усиление, яркость, авторежимы</string>
+          </property>
+          <property name="text">
+           <string>Настройки драйвера…</string>
+          </property>
+         </widget>
+        </item>
        </layout>
       </widget>
      </widget>
@@ -1115,7 +1145,7 @@ p, li { white-space: pre-wrap; }
       <property name="geometry">
        <rect>
         <x>5</x>
-        <y>78</y>
+        <y>134</y>
         <width>225</width>
         <height>184</height>
        </rect>
@@ -1363,7 +1393,7 @@ p, li { white-space: pre-wrap; }
       <property name="geometry">
        <rect>
         <x>5</x>
-        <y>264</y>
+        <y>320</y>
         <width>225</width>
         <height>190</height>
        </rect>

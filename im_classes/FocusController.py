@@ -51,7 +51,7 @@ class _Signals(QtCore.QObject):
     loopStopped = QtCore.pyqtSignal()
     ask = QtCore.pyqtSignal(str)
     done = QtCore.pyqtSignal(object)                           # callable to run in the GUI thread
-    exposure = QtCore.pyqtSignal(object, bool, bool)           # value (or None), auto, log it
+    exposure = QtCore.pyqtSignal(object, bool, object, bool)   # exposure, auto, gain (or None), log it
 
 
 class FocusController:
@@ -75,6 +75,7 @@ class FocusController:
         self._last_res = None
         self._full_view = None
         self._last_frame = None
+        self._gain_before_glow = None
         self._blocked = []
 
         self.sig.frame.connect(self._on_frame)
@@ -153,6 +154,8 @@ class FocusController:
             if c.get('exposure_lit') is not None:
                 m.focusExposureBox.setValue(int(round(float(c['exposure_lit']))))
             m.focusAutoExpCheckBox.setChecked(bool(c.get('exposure_lit_auto')))
+        if hasattr(m, 'focusGainBox') and c.get('gain_lit') is not None:
+            m.focusGainBox.setValue(int(round(float(c['gain_lit']))))
             m.focusExposureBox.setEnabled(not c.get('exposure_lit_auto'))
         m.fiberDiamBox.setValue(float(p['fiber_d_um']))
         m.bflBox.setValue(float(p['bfl_mm']))
@@ -173,6 +176,9 @@ class FocusController:
         if hasattr(m, 'focusExposureBox'):
             m.focusExposureBox.valueChanged.connect(self._exposure_changed)
             m.focusAutoExpCheckBox.toggled.connect(self._auto_exposure_toggled)
+        if hasattr(m, 'focusGainBox'):
+            m.focusGainBox.valueChanged.connect(self._gain_changed)
+            m.focusDriverSettingsButton.clicked.connect(self.show_driver_settings)
         m.calibFiberButton.clicked.connect(self.calibrate_fiber)
         m.calibLensButton.clicked.connect(self.calibrate_lens)
         m.fixFocusButton.clicked.connect(self.fix_focus)
@@ -224,6 +230,8 @@ class FocusController:
         for w in (m.calibFiberButton, m.calibLensButton, m.fixFocusButton, m.focusScanButton,
                   m.focusAlignButton, m.focusGlowButton, m.fixGlowFocusButton, m.focusFullFrameButton):
             w.setEnabled(connected)
+        if hasattr(m, 'focusDriverSettingsButton'):
+            m.focusDriverSettingsButton.setEnabled(connected)
 
     def block(self, flag):
         '''Called from MainApp.interfaceBlock: lock the tab while burning/annealing.'''
@@ -279,11 +287,12 @@ class FocusController:
             self._apply_lit_exposure(log=True)
             t_exp = time.time()
             while self._running.is_set():
-                # in auto mode show the exposure that the driver chose
+                # show what the driver has now (auto mode, the driver's own dialog)
                 if self._mode in ('preview', 'align') and time.time() - t_exp > 1.0:
                     t_exp = time.time()
-                    if self.session.cfg.get('exposure_lit_auto'):
-                        self.sig.exposure.emit(self.cam.get_exposure(), True, False)
+                    self.sig.exposure.emit(self._exp_value(self.cam.get_exposure()),
+                                           bool(self.session.cfg.get('exposure_lit_auto')),
+                                           self.cam.get_gain(), False)
                 try:
                     fn, event, box = self._cmd.get_nowait()
                 except queue.Empty:
@@ -350,6 +359,12 @@ class FocusController:
         if cam is None:
             return
         cfg = self.session.cfg
+        g = cfg.get('gain_lit')
+        if g is None:
+            g = self._gain_before_glow
+        if g is not None:
+            cam.set_gain(g)
+        self._gain_before_glow = None
         if cfg.get('exposure_lit_auto'):
             cam.set_auto_exposure(True)
         else:
@@ -359,7 +374,8 @@ class FocusController:
             cam.set_auto_exposure(False)
             if v is not None:
                 cam.set_exposure(v)
-        self.sig.exposure.emit(self._exp_value(cam.get_exposure()), bool(cfg.get('exposure_lit_auto')), log)
+        self.sig.exposure.emit(self._exp_value(cam.get_exposure()), bool(cfg.get('exposure_lit_auto')),
+                               cam.get_gain(), log)
 
     def _apply_glow_exposure(self):
         '''Glow mode: always a fixed exposure (G must be comparable between
@@ -367,26 +383,59 @@ class FocusController:
         cam = self.cam
         if cam is None:
             return
-        v = self.session.cfg.get('exposure_glow')
+        cfg = self.session.cfg
+        v = cfg.get('exposure_glow')
         if v is None:
             v = self._exp_value(cam.get_exposure())
         cam.set_auto_exposure(False)
         if v is not None:
             cam.set_exposure(v)
-        v = self._exp_value(cam.get_exposure())
-        self.sig.log.emit('Свечение: экспозиция %s (ручная%s)' % (
+        self._gain_before_glow = cam.get_gain()
+        if cfg.get('gain_glow') is not None:
+            cam.set_gain(cfg['gain_glow'])
+        v, g = self._exp_value(cam.get_exposure()), cam.get_gain()
+        self.sig.log.emit('Свечение: экспозиция %s%s, усиление %s%s' % (
             '—' if v is None else '%g' % v,
-            '' if self.session.cfg.get('exposure_glow') is not None else ', exposure_glow не задана: текущая'), False)
+            '' if cfg.get('exposure_glow') is not None else ' (exposure_glow не задана: текущая)',
+            '—' if g is None else '%g' % g,
+            '' if cfg.get('gain_glow') is not None else ' (gain_glow не задано: текущее)'), False)
 
-    def _on_exposure(self, value, auto, log):
+    def _on_exposure(self, value, auto, gain, log):
         m = self.m
-        if hasattr(m, 'focusExposureBox') and value is not None:
+        cfg = self.session.cfg
+        if hasattr(m, 'focusExposureBox') and value is not None and not m.focusExposureBox.hasFocus():
             m.focusExposureBox.blockSignals(True)
             m.focusExposureBox.setValue(int(round(value)))
             m.focusExposureBox.blockSignals(False)
+            # manual mode: the setting follows the driver (e.g. changed in its own dialog)
+            if not auto and cfg.get('exposure_lit') != int(round(value)):
+                self._set_cfg('exposure_lit', int(round(value)))
+        if hasattr(m, 'focusGainBox') and gain is not None and not m.focusGainBox.hasFocus():
+            m.focusGainBox.blockSignals(True)
+            m.focusGainBox.setValue(int(round(gain)))
+            m.focusGainBox.blockSignals(False)
+            if cfg.get('gain_lit') != int(round(gain)):
+                self._set_cfg('gain_lit', int(round(gain)))
         if log:
-            m.logText('Камера: экспозиция %s (%s)' % ('—' if value is None else '%g' % value,
-                                                      'авто' if auto else 'ручная'))
+            m.logText('Камера: экспозиция %s (%s), усиление %s' % (
+                '—' if value is None else '%g' % value, 'авто' if auto else 'ручная',
+                '—' if gain is None else '%g' % gain))
+
+    def _gain_changed(self, v):
+        self._set_cfg('gain_lit', int(v))
+        if self.loop_running and self._mode != 'glow':
+            self._in_background(lambda: self._call_in_loop(lambda: self.cam.set_gain(int(v))))
+
+    def show_driver_settings(self):
+        if not self.loop_running:
+            self.m.logWarningText('Настройки драйвера: камера не подключена')
+            return
+
+        def done(ok):
+            if not ok:
+                self.m.logWarningText('У драйвера этой камеры нет окна настроек (или его не удалось открыть)')
+        self._in_background(lambda: self._call_in_loop(self.cam.show_driver_settings),
+                            on_done=done)
 
     def _exposure_changed(self, v):
         self._set_cfg('exposure_lit', int(v))
