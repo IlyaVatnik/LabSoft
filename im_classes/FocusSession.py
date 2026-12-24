@@ -30,6 +30,8 @@ DEFAULT_CONFIG = dict(
     camera_index=0,
     exposure_lit=None,       # driver units (DirectShow: log2 s); None = keep the driver's value
     exposure_lit_auto=False, # driver auto-exposure for the lit frame
+    gain_lit=None,           # sensor gain ("ISO"), driver units; None = keep the driver's value
+    gain_glow=None,          # gain in the glow mode; None = keep the current one
     exposure_glow=None,
     n_avg=5,
     settle_s=0.5,

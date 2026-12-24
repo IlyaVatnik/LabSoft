@@ -191,6 +191,36 @@ class GapCamera:
         except Exception:
             pass
 
+    def set_gain(self, value):
+        '''Set the sensor gain ("ISO"; driver specific units). DirectShow sets it
+        as a manual value; auto gain is only in the driver's own dialog.'''
+        if self._cap is None or value is None:
+            return
+        try:
+            self._cap.set(cv2.CAP_PROP_GAIN, float(value))
+        except Exception:
+            pass
+
+    def get_gain(self):
+        '''Current gain as reported by the driver, or None (unknown / not supported).'''
+        if self._cap is None:
+            return None
+        try:
+            v = self._cap.get(cv2.CAP_PROP_GAIN)
+        except Exception:
+            return None
+        return None if v is None or v < 0 else float(v)
+
+    def show_driver_settings(self):
+        '''Open the driver's own settings dialog (DirectShow property page).
+        Returns False if the backend has none.'''
+        if self._cap is None:
+            return False
+        try:
+            return bool(self._cap.set(cv2.CAP_PROP_SETTINGS, 1))
+        except Exception:
+            return False
+
     def get_exposure(self):
         '''Return the current exposure as reported by the driver, or None.'''
         if self._cap is None:

@@ -45,6 +45,9 @@ The program to make impulses.
   *Экспозиция* / *Авто* (camera box) — exposure of the lit frame, manual (driver units; DirectShow:
   log2 of seconds, −6 ≈ 16 ms) or driver auto; turning auto off keeps the value auto has chosen. The
   glow mode always uses a fixed exposure: `exposure_glow` in `focus_config.json`, or the current one.
+  *Усиление* — sensor gain ("ISO") of the lit frame (`gain_lit`); the glow mode uses `gain_glow`, or the
+  current gain, and restores the lit one on exit. *Настройки драйвера…* opens the camera driver's own
+  dialog (auto gain and other settings); values changed there are taken over by the program.
   Settings are kept in `focus_config.json`. Image processing: `im_classes/GapMeasure.py`,
   logic: `im_classes/FocusSession.py`, GUI: `im_classes/FocusController.py`.
   Tests: `python -m pytest tests`.
