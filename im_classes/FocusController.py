@@ -51,6 +51,7 @@ class _Signals(QtCore.QObject):
     loopStopped = QtCore.pyqtSignal()
     ask = QtCore.pyqtSignal(str)
     done = QtCore.pyqtSignal(object)                           # callable to run in the GUI thread
+    exposure = QtCore.pyqtSignal(object, bool, bool)           # value (or None), auto, log it
 
 
 class FocusController:
@@ -78,6 +79,7 @@ class FocusController:
 
         self.sig.frame.connect(self._on_frame)
         self.sig.log.connect(self._on_log)
+        self.sig.exposure.connect(self._on_exposure)
         self.sig.scanPoint.connect(self._on_scan_point)
         self.sig.scanDone.connect(self._on_scan_done)
         self.sig.loopStopped.connect(self._on_loop_stopped)
@@ -147,6 +149,11 @@ class FocusController:
     def _load_widgets(self):
         c, p, m = self.session.cfg, self.session.cfg['params'], self.m
         m.camIndexBox.setValue(int(c['camera_index']))
+        if hasattr(m, 'focusExposureBox'):
+            if c.get('exposure_lit') is not None:
+                m.focusExposureBox.setValue(int(round(float(c['exposure_lit']))))
+            m.focusAutoExpCheckBox.setChecked(bool(c.get('exposure_lit_auto')))
+            m.focusExposureBox.setEnabled(not c.get('exposure_lit_auto'))
         m.fiberDiamBox.setValue(float(p['fiber_d_um']))
         m.bflBox.setValue(float(p['bfl_mm']))
         m.lensOffsetBox.setValue(float(p['lens_offset_mm']))
@@ -163,6 +170,9 @@ class FocusController:
     def _connect(self):
         m = self.m
         m.camConnectButton.clicked.connect(self.toggle_camera)
+        if hasattr(m, 'focusExposureBox'):
+            m.focusExposureBox.valueChanged.connect(self._exposure_changed)
+            m.focusAutoExpCheckBox.toggled.connect(self._auto_exposure_toggled)
         m.calibFiberButton.clicked.connect(self.calibrate_fiber)
         m.calibLensButton.clicked.connect(self.calibrate_lens)
         m.fixFocusButton.clicked.connect(self.fix_focus)
@@ -236,7 +246,7 @@ class FocusController:
             if idx < 0:
                 self.cam = GapCamera.from_files(FILES_FOLDER, pattern='*.*')
             else:
-                self.cam = GapCamera(index=idx, exposure=self.session.cfg.get('exposure_lit'))
+                self.cam = GapCamera(index=idx)      # exposure: set by the loop (_apply_lit_exposure)
             self.cam.open()
             self.session.reset_scale()   # new camera position/zoom: new scale
         except Exception as exc:
@@ -266,7 +276,14 @@ class FocusController:
 
     def _loop(self):
         try:
+            self._apply_lit_exposure(log=True)
+            t_exp = time.time()
             while self._running.is_set():
+                # in auto mode show the exposure that the driver chose
+                if self._mode in ('preview', 'align') and time.time() - t_exp > 1.0:
+                    t_exp = time.time()
+                    if self.session.cfg.get('exposure_lit_auto'):
+                        self.sig.exposure.emit(self.cam.get_exposure(), True, False)
                 try:
                     fn, event, box = self._cmd.get_nowait()
                 except queue.Empty:
@@ -319,6 +336,81 @@ class FocusController:
                 box['error'] = RuntimeError('камера отключена')
                 event.set()
             self.sig.loopStopped.emit()
+
+    # -- exposure (runs in the camera loop) -------------------------------
+
+    @staticmethod
+    def _exp_value(v):
+        return None if v is None or v == -1 or not np.isfinite(v) else float(v)
+
+    def _apply_lit_exposure(self, log=False):
+        '''Exposure of the lit frame: driver auto, or the manual value
+        (exposure_lit; None = keep the value the driver has now).'''
+        cam = self.cam
+        if cam is None:
+            return
+        cfg = self.session.cfg
+        if cfg.get('exposure_lit_auto'):
+            cam.set_auto_exposure(True)
+        else:
+            v = cfg.get('exposure_lit')
+            if v is None:
+                v = self._exp_value(cam.get_exposure())
+            cam.set_auto_exposure(False)
+            if v is not None:
+                cam.set_exposure(v)
+        self.sig.exposure.emit(self._exp_value(cam.get_exposure()), bool(cfg.get('exposure_lit_auto')), log)
+
+    def _apply_glow_exposure(self):
+        '''Glow mode: always a fixed exposure (G must be comparable between
+        frames): exposure_glow, or the current value frozen.'''
+        cam = self.cam
+        if cam is None:
+            return
+        v = self.session.cfg.get('exposure_glow')
+        if v is None:
+            v = self._exp_value(cam.get_exposure())
+        cam.set_auto_exposure(False)
+        if v is not None:
+            cam.set_exposure(v)
+        v = self._exp_value(cam.get_exposure())
+        self.sig.log.emit('Свечение: экспозиция %s (ручная%s)' % (
+            '—' if v is None else '%g' % v,
+            '' if self.session.cfg.get('exposure_glow') is not None else ', exposure_glow не задана: текущая'), False)
+
+    def _on_exposure(self, value, auto, log):
+        m = self.m
+        if hasattr(m, 'focusExposureBox') and value is not None:
+            m.focusExposureBox.blockSignals(True)
+            m.focusExposureBox.setValue(int(round(value)))
+            m.focusExposureBox.blockSignals(False)
+        if log:
+            m.logText('Камера: экспозиция %s (%s)' % ('—' if value is None else '%g' % value,
+                                                      'авто' if auto else 'ручная'))
+
+    def _exposure_changed(self, v):
+        self._set_cfg('exposure_lit', int(v))
+        if self.loop_running and self._mode != 'glow' and not self.session.cfg.get('exposure_lit_auto'):
+            self._in_background(lambda: self._call_in_loop(lambda: self.cam.set_exposure(int(v))))
+
+    def _auto_exposure_toggled(self, on):
+        m = self.m
+        m.focusExposureBox.setEnabled(not on)
+        if not on and self.loop_running:
+            # take over the value that the auto mode has chosen
+            def job():
+                v = self._exp_value(self.cam.get_exposure())
+                if v is not None:
+                    self.session.cfg['exposure_lit'] = int(round(v))
+                self.session.cfg['exposure_lit_auto'] = False
+                self.session.save()
+                if self._mode != 'glow':
+                    self._apply_lit_exposure(log=True)
+            self._in_background(lambda: self._call_in_loop(job))
+            return
+        self._set_cfg('exposure_lit_auto', bool(on))
+        if self.loop_running and self._mode != 'glow':
+            self._in_background(lambda: self._call_in_loop(lambda: self._apply_lit_exposure(log=True)))
 
     def _call_in_loop(self, fn, timeout=30.0):
         '''Run fn in the camera loop and wait for its result (any thread but the loop).'''
@@ -582,18 +674,16 @@ class FocusController:
                 if r == QtWidgets.QMessageBox.Yes:
                     self._in_background(lambda: m.Motor.move_to(test, True))
             self.session.glow_start()
-            exp = self.session.cfg.get('exposure_glow')
-            if exp is not None:
-                self._in_background(lambda: self._call_in_loop(lambda: self.cam.set_exposure(exp)))
+            if self.loop_running:
+                self._in_background(lambda: self._call_in_loop(self._apply_glow_exposure))
             self._mode = 'glow'
             m.logText('Свечение: выключите подсветку микроскопа и включите лазер (кнопка Laser ON, '
                       'шаттер открыт). Максимизируйте G перископом и линзой.')
         else:
             self._mode = 'preview'
             self.session.glow_stop()
-            exp = self.session.cfg.get('exposure_lit')
-            if exp is not None and self.loop_running:
-                self._in_background(lambda: self._call_in_loop(lambda: self.cam.set_exposure(exp)))
+            if self.loop_running:
+                self._in_background(lambda: self._call_in_loop(lambda: self._apply_lit_exposure(log=True)))
             m.logText('Свечение выключено: выключите лазер, включите подсветку, ничего не трогая, '
                       'и нажмите «Зафиксировать фокус по свечению»')
 
