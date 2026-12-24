@@ -28,7 +28,8 @@ from im_classes import GapMeasure as GM
 
 DEFAULT_CONFIG = dict(
     camera_index=0,
-    exposure_lit=None,       # driver units; None = driver default
+    exposure_lit=None,       # driver units (DirectShow: log2 s); None = keep the driver's value
+    exposure_lit_auto=False, # driver auto-exposure for the lit frame
     exposure_glow=None,
     n_avg=5,
     settle_s=0.5,
