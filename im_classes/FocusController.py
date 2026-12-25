@@ -219,11 +219,19 @@ class FocusController:
         for w in (m.calibFiberButton, m.calibLensButton, m.fixFocusButton, m.focusScanButton,
                   m.focusAlignButton, m.focusGlowButton, m.fixGlowFocusButton, m.focusFullFrameButton):
             w.setEnabled(connected)
+        if getattr(self, '_burning', False):
+            m.focusScanButton.setEnabled(False)
+            m.camConnectButton.setEnabled(False)
 
     def block(self, flag):
-        '''Called from MainApp.interfaceBlock: lock the tab while burning/annealing.'''
-        for box in (self.m.focusCameraBox, self.m.focusParamsBox, self.m.focusControlBox):
-            box.setEnabled(not flag)
+        '''Called from MainApp.interfaceBlock while burning/annealing. The tab
+        stays usable (camera view, alignment, glow, calibrations); only what
+        would move the stage or drop the camera is locked: the scan and
+        connecting/disconnecting the camera (the check before shots needs it).'''
+        self._burning = bool(flag)
+        m = self.m
+        m.focusScanButton.setEnabled(not flag and self.loop_running)
+        m.camConnectButton.setEnabled(not flag)
 
     # ------------------------------------------------------------------
     # camera and loop
@@ -722,7 +730,7 @@ class FocusController:
             if m.focusAlignButton.isChecked():
                 m.focusAlignButton.setChecked(False)
             test = self.session.cfg.get('test_pos_mm')
-            if test is not None and hasattr(m, 'Motor'):
+            if test is not None and hasattr(m, 'Motor') and not getattr(self, '_burning', False):
                 r = QtWidgets.QMessageBox.question(
                     m, 'Фокус по свечению',
                     'Свечение сильно нагревает волокно. Отвести подвижку на тестовую точку %.3f мм?' % test,
