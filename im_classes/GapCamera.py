@@ -195,6 +195,26 @@ class GapCamera:
         except Exception:
             pass
 
+    def set_all_auto(self, exposure=True):
+        '''Switch on the driver's auto modes that OpenCV can reach: exposure,
+        white balance, focus. Returns {name: accepted by the driver}. Gain and
+        the other picture settings have no auto switch through OpenCV.'''
+        out = {}
+        if self._cap is None:
+            return out
+        props = [('white balance', 'CAP_PROP_AUTO_WB', 1), ('focus', 'CAP_PROP_AUTOFOCUS', 1)]
+        if exposure:
+            props.insert(0, ('exposure', 'CAP_PROP_AUTO_EXPOSURE', 0.75))  # DirectShow: round(.) == 1 -> auto
+        for name, attr, val in props:
+            prop = getattr(cv2, attr, None)
+            if prop is None:
+                continue
+            try:
+                out[name] = bool(self._cap.set(prop, val))
+            except Exception:
+                out[name] = False
+        return out
+
     def get_auto_exposure(self):
         '''True/False if the backend reports the auto-exposure state, None if
         it does not (OpenCV's DirectShow backend cannot read it).'''

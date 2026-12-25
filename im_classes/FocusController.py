@@ -75,6 +75,7 @@ class FocusController:
         self._full_view = None
         self._last_frame = None
         self._auto_before_glow = None
+        self._auto_known = None     # auto exposure state, when the driver cannot report it
         self._cam_dialog = None
         self._blocked = []
 
@@ -343,9 +344,13 @@ class FocusController:
         cam = self.cam
         if cam is None:
             return
-        self._auto_before_glow = cam.get_auto_exposure()
+        before = cam.get_auto_exposure()
+        if before is None:
+            before = self._auto_known      # set by «Всё автоматически» in this session
+        self._auto_before_glow = before
         e = cam.get_exposure()
         cam.set_auto_exposure(False, others=False)
+        self._auto_known = False
         if e is not None:
             cam.set_exposure(e)
         self._log_camera_settings('Свечение: автоэкспозиция выключена')
@@ -357,10 +362,11 @@ class FocusController:
         before = getattr(self, '_auto_before_glow', None)
         if before is True:
             cam.set_auto_exposure(True, others=False)
+            self._auto_known = True
             self.sig.log.emit('Автоэкспозиция снова включена', False)
         elif before is None:
-            self.sig.log.emit('Автоэкспозиция осталась выключенной; если до «Свечения» она была включена, '
-                              'включите её в «Настройках камеры…» (драйвер не сообщает её состояние)', False)
+            self.sig.log.emit('Автоэкспозиция осталась выключенной; если нужна, нажмите «Всё автоматически» '
+                              'в «Настройках камеры…»', False)
         self._auto_before_glow = None
 
     def show_camera_settings(self):
@@ -380,7 +386,12 @@ class FocusController:
             sp.setToolTip('В «Свечении» G — медиана кадров за это время: больше — ровнее, но медленнее отклик')
             sp.valueChanged.connect(lambda v: self._set_cfg('glow_avg_s', float(v)))
             lay.addRow('Сглаживание свечения', sp)
-            btn = QtWidgets.QPushButton('Экспозиция, усиление, авторежимы… (окно драйвера)', d)
+            auto = QtWidgets.QPushButton('Всё автоматически (экспозиция, баланс белого, фокус)', d)
+            auto.setToolTip('Одним нажатием включает авторежимы драйвера, до которых достаёт программа. '
+                            'Драйвер обычно запоминает их и для следующих запусков')
+            auto.clicked.connect(self.set_camera_auto)
+            lay.addRow(auto)
+            btn = QtWidgets.QPushButton('Окно драйвера… (усиление, яркость и прочее)', d)
             btn.clicked.connect(self.show_driver_settings)
             lay.addRow(btn)
             info = QtWidgets.QLabel(d)
@@ -404,6 +415,28 @@ class FocusController:
             self._in_background(lambda: self._call_in_loop(read), on_done=show)
         d.show()
         d.raise_()
+
+    def set_camera_auto(self):
+        '''One click instead of ticking every «Auto» box in the driver's dialog.'''
+        if not self.loop_running:
+            self.m.logWarningText('Всё автоматически: камера не подключена')
+            return
+        glow = self._mode == 'glow'
+
+        def job():
+            res = self.cam.set_all_auto(exposure=not glow)
+            if res.get('exposure'):
+                self._auto_known = True
+            return res
+
+        def done(res):
+            names = {'exposure': 'экспозиция', 'white balance': 'баланс белого', 'focus': 'фокус'}
+            parts = ['%s %s' % (names[k], 'да' if v else 'нет (драйвер не принял)') for k, v in res.items()]
+            text = 'Авторежимы камеры: ' + (', '.join(parts) if parts else 'нет')
+            if glow:
+                text += '; экспозиция оставлена ручной: идёт «Свечение»'
+            self.m.logText(text + '. Усиление и остальное — в окне драйвера')
+        self._in_background(lambda: self._call_in_loop(job), on_done=done)
 
     def show_driver_settings(self):
         '''The driver's own settings dialog: exposure, gain, auto modes.'''
