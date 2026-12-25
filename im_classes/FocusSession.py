@@ -41,6 +41,7 @@ DEFAULT_CONFIG = dict(
     lens_shift_mm=5.0,
     cv_enabled=True,         # image processing in the live preview
     glow_avg_s=1.0,          # glow: G is the median over the last glow_avg_s seconds of frames
+    glow_area_level=0.3,     # glow: spot size N = pixels above this fraction of the peak contrast
     scale_avg_n=30,          # scale from the prong tips: median of the last N frames (0 = per frame)
     scale_jump_rel=0.005,    # a steady change of the scale by more than this restarts the median
     params=dict(GM.DEFAULT_PARAMS),
@@ -126,8 +127,10 @@ class GlowState:
     s_mm: float = float('nan')
     saturated: bool = False
     spot: tuple = None
-    history: list = field(default_factory=list)   # (t, G)
+    history: list = field(default_factory=list)   # (t, G, N)
     n_avg: int = 0                   # frames in the median
+    N: float = 0.0                   # spot size, px (median), see glow_metric n_px
+    N_min: float = float('inf')
 
 
 class FocusSession:
@@ -263,7 +266,7 @@ class FocusSession:
         self.save()
 
     def _clear_glow_record(self):
-        for key in ('glow_G', 'glow_G_max', 'glow_saturated', 'glow_time'):
+        for key in ('glow_G', 'glow_G_max', 'glow_saturated', 'glow_time', 'glow_N', 'glow_N_min'):
             self.cfg.pop(key, None)
 
     # -- scale calibration by a known lens shift -------------------------
@@ -414,6 +417,10 @@ class FocusSession:
                 if self.cfg.get('glow_G') is not None:
                     w.writerow(['glow_G', '%.0f' % self.cfg['glow_G']])
                     w.writerow(['glow_G_max', '%.0f' % self.cfg.get('glow_G_max', float('nan'))])
+                    if self.cfg.get('glow_N') is not None:
+                        w.writerow(['glow_N_px', '%.0f' % self.cfg['glow_N']])
+                    if self.cfg.get('glow_N_min') is not None:
+                        w.writerow(['glow_N_min_px', '%.0f' % self.cfg['glow_N_min']])
                     w.writerow(['glow_saturated', self.cfg.get('glow_saturated', '')])
                     w.writerow(['glow_time', self.cfg.get('glow_time', '')])
         paths = [csv_path]
@@ -443,12 +450,19 @@ class FocusSession:
         ref = self.last
         fiber = ref.fiber if ref is not None else None
         cross = ref.cross if ref is not None and ref.ok else None
-        gl = GM.glow_metric(gray, fiber, ref_point=cross)
+        gl = GM.glow_metric(gray, fiber, ref_point=cross,
+                            area_level=float(self.cfg.get('glow_area_level', 0.3)))
         now = time.time()
         st = self.glow
-        st.history.append((now - (self._glow_t0 or now), gl.G if gl.ok else 0.0))
-        recent = [g for t, g in st.history if t >= st.history[-1][0] - window_s]
-        st.G = float(np.median(recent)) if recent else 0.0
+        st.history.append((now - (self._glow_t0 or now), gl.G if gl.ok else 0.0,
+                           gl.n_px if gl.ok else float('nan')))
+        t_last = st.history[-1][0]
+        recent = [h for h in st.history if h[0] >= t_last - window_s]
+        st.G = float(np.median([h[1] for h in recent])) if recent else 0.0
+        ns = [h[2] for h in recent if np.isfinite(h[2])]
+        st.N = float(np.median(ns)) if ns else float('nan')
+        if ns and gl.ok:
+            st.N_min = min(st.N_min, st.N)
         st.n_avg = len(recent)
         st.G_max = max(st.G_max, st.G)
         st.percent = 100.0 * st.G / st.G_max if st.G_max > 0 else 0.0
@@ -468,6 +482,7 @@ class FocusSession:
             self._glow_final = None
             return
         self._glow_final = dict(G=float(st.G), G_max=float(st.G_max), saturated=bool(st.saturated),
+                                N=float(st.N), N_min=float(st.N_min) if np.isfinite(st.N_min) else float('nan'),
                                 time=time.strftime('%Y-%m-%d %H:%M:%S'))
 
     def glow_fix(self, res):
@@ -483,6 +498,8 @@ class FocusSession:
         if fin is not None:
             self.cfg.update(glow_G=fin['G'], glow_G_max=fin['G_max'],
                             glow_saturated=fin['saturated'], glow_time=fin['time'])
+            if np.isfinite(fin.get('N', float('nan'))):
+                self.cfg.update(glow_N=fin['N'], glow_N_min=fin['N_min'] if np.isfinite(fin['N_min']) else None)
         if self.glow is not None and self.glow.spot is not None:
             self.cfg['beam_point'] = [float(self.glow.spot[0]), float(self.glow.spot[1])]
         self.save()

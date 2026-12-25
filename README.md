@@ -45,7 +45,8 @@ The program to make impulses.
   *Настройки камеры…*: smoothing of the glow reading (G is the median over `glow_avg_s` seconds) and
   the camera driver's own dialog for exposure, gain and auto modes; the program does not change them,
   except that the glow mode switches auto exposure off (and back on at exit, if the driver reports
-  that it was on).
+  that it was on). The glow plot also shows N, the spot size in pixels above `glow_area_level` (0.3)
+  of its peak contrast.
   Settings are kept in `focus_config.json`. Image processing: `im_classes/GapMeasure.py`,
   logic: `im_classes/FocusSession.py`, GUI: `im_classes/FocusController.py`.
   Tests: `python -m pytest tests`.

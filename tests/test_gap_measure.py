@@ -221,3 +221,29 @@ def test_faint_bent_fiber_between_bright_forks():
     assert abs(x1 - 87) < 4 and abs(y1 - 217) < 4
     assert abs(x2 - 1122) < 4 and abs(y2 - 262) < 4
     assert not any('local fiber fit failed' in w for w in res.warnings)
+
+
+def test_glow_spot_area():
+    '''n_px: area of the spot at half of its peak contrast; independent of
+    the brightness scale, grows with the spot size.'''
+    yy, xx = np.mgrid[0:300, 0:400].astype(np.float32)
+
+    def spot(sx, sy, amp):
+        return 5 + amp * np.exp(-((xx - 200) ** 2 / (2 * sx ** 2) + (yy - 150) ** 2 / (2 * sy ** 2)))
+    a = G.glow_metric(spot(4, 2, 100)).n_px
+    b = G.glow_metric(spot(4, 2, 200)).n_px           # brighter, same size
+    c = G.glow_metric(spot(8, 2, 100)).n_px           # twice longer
+    # area at half max of a 2D Gaussian: pi * 2 ln2 * sx * sy
+    assert abs(a - np.pi * 2 * np.log(2) * 8) < 6
+    assert abs(a - b) <= 2
+    assert 1.7 < c / a < 2.3
+    # a separate bright speck elsewhere is not counted
+    img = spot(4, 2, 100)
+    img[20:23, 20:23] = 105
+    assert abs(G.glow_metric(img).n_px - a) <= 2
+
+
+def test_glow_area_real_frames():
+    for name in ('glow_1.jpg', 'glow_2.jpg', 'glow_3.jpg'):
+        gl = G.glow_metric(G.to_gray(cv2.imread(os.path.join(DATA, name))))
+        assert gl.ok and gl.n_px > 0

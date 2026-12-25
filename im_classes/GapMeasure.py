@@ -107,6 +107,7 @@ class GlowResult:
     s_px: float = float('nan')  # position along the fiber relative to the reference point, px
     dist_px: float = float('nan')  # distance of the spot from the fiber line, px
     saturated: bool = False
+    n_px: int = 0               # pixels of the spot above area_level of its peak contrast
 
 
 # --------------------------------------------------------------------------
@@ -711,7 +712,8 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
 # --------------------------------------------------------------------------
 # glow
 
-def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=250, min_contrast=15):
+def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=250, min_contrast=15,
+                area_level=0.5, area_half_px=60):
     '''Brightness of the glowing spot on the fiber (lighting off, laser on).
 
     The brightest spot is searched in the whole frame (lightly smoothed, so a
@@ -720,7 +722,9 @@ def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=
     enough, otherwise the global maximum is used (the line from a lit frame
     may be off, or the camera may have moved). G is the sum of
     (I - background) over a win x win window around the spot; s_px is the
-    spot position along the fiber relative to *ref_point*.
+    spot position along the fiber relative to *ref_point*. n_px is the size
+    of the spot: pixels of the connected region around the peak that are
+    above area_level of the peak contrast (0.5: area at half maximum).
     '''
     gray = to_gray(gray)
     h, w = gray.shape
@@ -759,6 +763,18 @@ def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=
     out.ok = out.peak - bg >= min_contrast
     if not out.ok:
         out.G = 0.0
+        return out
+    # spot area: connected pixels above area_level of the peak contrast
+    ry0, rx0 = max(0, iy - area_half_px), max(0, ix - area_half_px)
+    roi = gray[ry0:iy + area_half_px + 1, rx0:ix + area_half_px + 1]
+    pk = float(roi.max())
+    mask = (roi - bg >= area_level * (pk - bg)).astype(np.uint8)
+    n, lab = cv2.connectedComponents(mask, connectivity=8)
+    seed = lab[iy - ry0, ix - rx0]
+    if seed == 0:       # the smoothed maximum fell just outside: take the brightest pixel's region
+        py, px = np.unravel_index(int(np.argmax(roi)), roi.shape)
+        seed = lab[py, px]
+    out.n_px = int((lab == seed).sum()) if seed > 0 else 0
     return out
 
 

@@ -547,6 +547,10 @@ class FocusController:
     def _update_glow(self, st, gl):
         txt = 'G = %.0f  (%.0f %% от макс. %.0f), пик %.0f, медиана %d кадров' % (
             st.G, st.percent, st.G_max, gl.peak, getattr(st, 'n_avg', 1))
+        if np.isfinite(getattr(st, 'N', float('nan'))):
+            txt += '; N = %.0f px' % st.N
+            if np.isfinite(st.N_min):
+                txt += ' (мин. %.0f)' % st.N_min
         if not gl.ok:
             txt += ' — пятна нет'
         if np.isfinite(st.s_mm):
@@ -558,12 +562,22 @@ class FocusController:
         now = time.time()
         if now - self._last_plot > 0.5 and st.history:
             self._last_plot = now
-            t, g = zip(*st.history[-600:])
+            hist = st.history[-600:]
+            t = [h[0] for h in hist]
+            g = [h[1] for h in hist]
+            n = [h[2] if len(h) > 2 else float('nan') for h in hist]
             ax = self._clear_plot()
-            ax.plot(t, g, 'm')
-            ax.axhline(st.G_max, color='gray', ls='--', lw=1)
+            ax.plot(t, g, color='m', lw=1)
+            ax.axhline(st.G_max, color='m', ls='--', lw=0.8)
             ax.set_xlabel('t, с')
-            ax.set_ylabel('G')
+            ax.set_ylabel('G (яркость)', color='m')
+            # spot size on its own axis (in focus: brightest, possibly smallest)
+            ax2 = ax.twinx()
+            self._twin_ax = ax2
+            ax2.plot(t, n, color='tab:blue', lw=1)
+            if np.isfinite(st.N_min):
+                ax2.axhline(st.N_min, color='tab:blue', ls='--', lw=0.8)
+            ax2.set_ylabel('N, пикс. (размер пятна)', color='tab:blue')
             self.canvas.draw()
 
     def _clear_plot(self):
@@ -573,6 +587,10 @@ class FocusController:
         fig = getattr(self.canvas, 'figure', None)
         if ax2 is not None and fig is not None and ax2 in fig.axes:
             fig.delaxes(ax2)
+        tw = getattr(self, '_twin_ax', None)
+        if tw is not None and fig is not None and tw in fig.axes:
+            fig.delaxes(tw)
+        self._twin_ax = None
         self.canvas.axes.cla()
         return self.canvas.axes
 
@@ -708,6 +726,8 @@ class FocusController:
             g = self.session.cfg.get('glow_G')
             if g is not None:
                 text += '; G = %.0f (макс. %.0f)' % (g, self.session.cfg.get('glow_G_max', g))
+                if self.session.cfg.get('glow_N') is not None:
+                    text += ', N = %.0f px' % self.session.cfg['glow_N']
             m.logText(text)
         self._in_background(self._measure_avg, done)
 
