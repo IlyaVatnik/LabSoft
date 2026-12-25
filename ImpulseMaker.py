@@ -12,6 +12,7 @@ from im_classes.CustomTable import CustomTable
 from im_classes.FocusController import FocusController
 from im_classes.LaserPowerMonitor import LaserPowerMonitor
 from common.Common import Worker, CommonClass, resource_path
+from common import AppSettings
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT as NavigationToolbar
 import matplotlib.pyplot as plt
@@ -127,6 +128,60 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         # define interpolation scipy objects for calibration R_eff<->N_shots
         self.N_to_dR = None
         self.dR_to_N = None
+
+        # settings of all fields: menu + automatic load at start
+        self.setupSettingsMenu()
+        if os.path.exists(AppSettings.DEFAULT_FILE):
+            self.loadSettings(AppSettings.DEFAULT_FILE)
+
+    # ------------------------------------------------------------------
+    # settings of all input fields (ImpulseMaker_settings.json)
+
+    def setupSettingsMenu(self):
+        menu = self.menubar.addMenu('Настройки')
+        for text, slot, key in (
+                ('Сохранить настройки', lambda: self.saveSettings(AppSettings.DEFAULT_FILE), 'Ctrl+S'),
+                ('Сохранить настройки как…', lambda: self.saveSettings(None), None),
+                ('Загрузить настройки', lambda: self.loadSettings(AppSettings.DEFAULT_FILE), None),
+                ('Загрузить настройки из файла…', lambda: self.loadSettings(None), None)):
+            act = menu.addAction(text)
+            act.triggered.connect(slot)
+            if key:
+                act.setShortcut(key)
+        self.menubar.show()
+
+    def saveSettings(self, path):
+        '''All input fields of the window to a JSON file (path None: ask).'''
+        if path is None:
+            path = QFileDialog.getSaveFileName(self, 'Сохранить настройки', AppSettings.DEFAULT_FILE,
+                                               'Настройки ImpulseMaker (*.json)')[0]
+            if not path:
+                return
+        try:
+            n = AppSettings.save(self, path, extra={'filedir': self.filedir})
+        except Exception:
+            self.logWarningText('Настройки не сохранены: ' + str(sys.exc_info()[1]))
+            return
+        self.logText('Настройки сохранены (%d полей): %s' % (n, os.path.abspath(path)))
+
+    def loadSettings(self, path):
+        '''Fields from a JSON file saved by saveSettings (path None: ask).'''
+        if path is None:
+            path = QFileDialog.getOpenFileName(self, 'Загрузить настройки', '.',
+                                               'Настройки ImpulseMaker (*.json)')[0]
+            if not path:
+                return
+        try:
+            n, missing, extra = AppSettings.load(self, path)
+        except Exception:
+            self.logWarningText('Настройки не загружены: ' + str(sys.exc_info()[1]))
+            return
+        if extra.get('filedir'):
+            self.filedir = extra['filedir']
+        text = 'Настройки загружены (%d полей): %s' % (n, os.path.abspath(path))
+        if missing:
+            text += '; нет в программе: ' + ', '.join(missing)
+        self.logText(text)
 
     def update_plot(self):
         '''

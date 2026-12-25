@@ -22,6 +22,9 @@ State University.
 ### ImpulseMaker
 The program to make impulses.
 
+* **Menu «Настройки»**: save / load the values of all input fields of the window (laser, shutter,
+  anneal, ports, focus tab, …) to `ImpulseMaker_settings.json` (Ctrl+S), or to / from another file.
+  The default file is loaded automatically at start. Shot tables and the code stay in .ims files.
 * **Laser ON/OFF** button (next to *Shutter* in the anneal box) switches the CO2 laser on with
   the power from *Laser power*.
 * **Laser power** line above the tabs shows the power measured by the closed loop sensor of the
