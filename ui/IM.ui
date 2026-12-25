@@ -1078,10 +1078,10 @@ p, li { white-space: pre-wrap; }
         <item row="1" column="0" colspan="3">
          <widget class="QPushButton" name="focusDriverSettingsButton">
           <property name="toolTip">
-           <string>Окно настроек драйвера камеры: экспозиция, усиление, яркость, авторежимы. Программа их не меняет</string>
+           <string>Сглаживание свечения; окно драйвера камеры: экспозиция, усиление, авторежимы</string>
           </property>
           <property name="text">
-           <string>Настройки драйвера…</string>
+           <string>Настройки камеры…</string>
           </property>
          </widget>
         </item>

@@ -74,6 +74,8 @@ class FocusController:
         self._last_res = None
         self._full_view = None
         self._last_frame = None
+        self._auto_before_glow = None
+        self._cam_dialog = None
         self._blocked = []
 
         self.sig.frame.connect(self._on_frame)
@@ -174,7 +176,7 @@ class FocusController:
         m.focusFullFrameButton.clicked.connect(self.show_full_frame)
         m.focusSnapshotButton.clicked.connect(self.save_snapshot)
         if hasattr(m, 'focusDriverSettingsButton'):
-            m.focusDriverSettingsButton.clicked.connect(self.show_driver_settings)
+            m.focusDriverSettingsButton.clicked.connect(self.show_camera_settings)
         m.focusOpenScanButton.clicked.connect(self.open_scans)
         for box, setter in (
                 (m.camIndexBox, lambda v: self._set_cfg('camera_index', int(v))),
@@ -216,8 +218,6 @@ class FocusController:
         for w in (m.calibFiberButton, m.calibLensButton, m.fixFocusButton, m.focusScanButton,
                   m.focusAlignButton, m.focusGlowButton, m.fixGlowFocusButton, m.focusFullFrameButton):
             w.setEnabled(connected)
-        if hasattr(m, 'focusDriverSettingsButton'):
-            m.focusDriverSettingsButton.setEnabled(connected)
 
     def block(self, flag):
         '''Called from MainApp.interfaceBlock: lock the tab while burning/annealing.'''
@@ -240,7 +240,7 @@ class FocusController:
             if idx < 0:
                 self.cam = GapCamera.from_files(FILES_FOLDER, pattern='*.*')
             else:
-                # exposure, gain etc.: the driver's own settings (button «Настройки драйвера…»)
+                # exposure, gain etc.: the driver's own settings (button «Настройки камеры…»)
                 self.cam = GapCamera(index=idx)
             self.cam.open()
             self.session.reset_scale()   # new camera position/zoom: new scale
@@ -336,10 +336,79 @@ class FocusController:
         self.sig.log.emit('%s: экспозиция %s, усиление %s (настройки драйвера)' % (
             prefix, '—' if e is None else '%g' % e, '—' if g is None else '%g' % g), False)
 
+    def _glow_exposure_enter(self):
+        '''Glow mode needs a fixed exposure (G must be comparable between
+        frames): auto exposure is switched off, the current value kept.
+        Exposure and gain can then be set in the camera's own dialog.'''
+        cam = self.cam
+        if cam is None:
+            return
+        self._auto_before_glow = cam.get_auto_exposure()
+        e = cam.get_exposure()
+        cam.set_auto_exposure(False, others=False)
+        if e is not None:
+            cam.set_exposure(e)
+        self._log_camera_settings('Свечение: автоэкспозиция выключена')
+
+    def _glow_exposure_exit(self):
+        cam = self.cam
+        if cam is None:
+            return
+        before = getattr(self, '_auto_before_glow', None)
+        if before is True:
+            cam.set_auto_exposure(True, others=False)
+            self.sig.log.emit('Автоэкспозиция снова включена', False)
+        elif before is None:
+            self.sig.log.emit('Автоэкспозиция осталась выключенной; если до «Свечения» она была включена, '
+                              'включите её в «Настройках камеры…» (драйвер не сообщает её состояние)', False)
+        self._auto_before_glow = None
+
+    def show_camera_settings(self):
+        '''Our small dialog: smoothing of the glow reading, the camera's own
+        dialog (exposure, gain, auto modes) and the current values.'''
+        m = self.m
+        d = getattr(self, '_cam_dialog', None)
+        if d is None:
+            d = QtWidgets.QDialog(m)
+            d.setWindowTitle('Настройки камеры')
+            lay = QtWidgets.QFormLayout(d)
+            sp = QtWidgets.QDoubleSpinBox(d)
+            sp.setRange(0.1, 30.0)
+            sp.setDecimals(1)
+            sp.setSingleStep(0.5)
+            sp.setSuffix(' с')
+            sp.setToolTip('В «Свечении» G — медиана кадров за это время: больше — ровнее, но медленнее отклик')
+            sp.valueChanged.connect(lambda v: self._set_cfg('glow_avg_s', float(v)))
+            lay.addRow('Сглаживание свечения', sp)
+            btn = QtWidgets.QPushButton('Экспозиция, усиление, авторежимы… (окно драйвера)', d)
+            btn.clicked.connect(self.show_driver_settings)
+            lay.addRow(btn)
+            info = QtWidgets.QLabel(d)
+            lay.addRow(info)
+            box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close, parent=d)
+            box.rejected.connect(d.close)
+            lay.addRow(box)
+            self._cam_dialog, self._cam_dialog_spin, self._cam_dialog_info = d, sp, info
+        self._cam_dialog_spin.blockSignals(True)
+        self._cam_dialog_spin.setValue(float(self.session.cfg.get('glow_avg_s', 1.0)))
+        self._cam_dialog_spin.blockSignals(False)
+        self._cam_dialog_info.setText('камера не подключена' if not self.loop_running else '')
+        if self.loop_running:
+            def read():
+                return self.cam.get_exposure(), self.cam.get_gain()
+
+            def show(v):
+                e, g = v
+                self._cam_dialog_info.setText('Сейчас: экспозиция %s, усиление %s' % (
+                    '—' if e is None else '%g' % e, '—' if g is None else '%g' % g))
+            self._in_background(lambda: self._call_in_loop(read), on_done=show)
+        d.show()
+        d.raise_()
+
     def show_driver_settings(self):
         '''The driver's own settings dialog: exposure, gain, auto modes.'''
         if not self.loop_running:
-            self.m.logWarningText('Настройки драйвера: камера не подключена')
+            self.m.logWarningText('Окно драйвера: камера не подключена')
             return
 
         def done(ok):
@@ -611,13 +680,15 @@ class FocusController:
                     self._in_background(lambda: m.Motor.move_to(test, True))
             self.session.glow_start()
             if self.loop_running:
-                self._in_background(lambda: self._call_in_loop(lambda: self._log_camera_settings('Свечение')))
+                self._in_background(lambda: self._call_in_loop(self._glow_exposure_enter))
             self._mode = 'glow'
             m.logText('Свечение: выключите подсветку микроскопа и включите лазер (кнопка Laser ON, '
                       'шаттер открыт). Максимизируйте G перископом и линзой.')
         else:
             self._mode = 'preview'
             self.session.glow_stop()
+            if self.loop_running:
+                self._in_background(lambda: self._call_in_loop(self._glow_exposure_exit))
             m.logText('Свечение выключено: выключите лазер, включите подсветку, ничего не трогая, '
                       'и нажмите «Зафиксировать фокус по свечению»')
 

@@ -164,15 +164,17 @@ class GapCamera:
 
     # -- device settings ---------------------------------------------------
 
-    def set_auto_exposure(self, enabled=False):
-        '''Best-effort switch of driver auto-exposure/auto-gain/auto-white.'''
+    def set_auto_exposure(self, enabled=False, others=True):
+        '''Best-effort switch of driver auto-exposure (0.75/0.25: V4L2 style;
+        DirectShow takes round(value) == 1 as auto). others=True also switches
+        off auto gain, white balance and focus when disabling.'''
         if self._cap is None:
             return
         try:
             self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75 if enabled else 0.25)
         except Exception:
             pass
-        if not enabled:
+        if not enabled and others:
             for name in ('CAP_PROP_AUTOFOCUS', 'CAP_PROP_AUTO_WB',
                          'CAP_PROP_AUTO_GAIN'):
                 prop = getattr(cv2, name, None)
@@ -192,6 +194,21 @@ class GapCamera:
             self._cap.set(cv2.CAP_PROP_EXPOSURE, float(value))
         except Exception:
             pass
+
+    def get_auto_exposure(self):
+        '''True/False if the backend reports the auto-exposure state, None if
+        it does not (OpenCV's DirectShow backend cannot read it).'''
+        if self._cap is None:
+            return None
+        try:
+            v = float(self._cap.get(cv2.CAP_PROP_AUTO_EXPOSURE))
+        except Exception:
+            return None
+        if v in (0.75, 3.0):
+            return True
+        if v in (0.25, 1.0):
+            return False
+        return None
 
     def set_gain(self, value):
         '''Set the sensor gain ("ISO"; driver specific units). DirectShow sets it

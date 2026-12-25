@@ -42,9 +42,10 @@ The program to make impulses.
   glow and the check during burning still measure). Template geometry is set in `focus_config.json`
   → `params`: `prong_sep_mm` (distance between the prong tips) and `prong_offset_mm` (tips from the
   flat face of the mount); any pointed prongs of any size work, both tips must be in the frame.
-  Exposure, gain and auto modes of the camera are the driver's own settings: *Настройки драйвера…*
-  opens its dialog; the program does not change them (switch auto exposure off there for the glow
-  mode). In the glow mode G is the median over the last `glow_avg_s` seconds (1 s).
+  *Настройки камеры…*: smoothing of the glow reading (G is the median over `glow_avg_s` seconds) and
+  the camera driver's own dialog for exposure, gain and auto modes; the program does not change them,
+  except that the glow mode switches auto exposure off (and back on at exit, if the driver reports
+  that it was on).
   Settings are kept in `focus_config.json`. Image processing: `im_classes/GapMeasure.py`,
   logic: `im_classes/FocusSession.py`, GUI: `im_classes/FocusController.py`.
   Tests: `python -m pytest tests`.
