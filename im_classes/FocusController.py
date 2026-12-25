@@ -395,6 +395,7 @@ class FocusController:
             exp.setRange(-13, 10)
             exp.setToolTip('Единицы драйвера; для DirectShow — log2 секунд: −6 ≈ 16 мс, −3 ≈ 125 мс, −1 = 0,5 с. '
                            'Изменение выключает автоэкспозицию')
+            exp.setKeyboardTracking(False)      # typed value: on Enter / leaving the field
             exp.valueChanged.connect(self._dlg_exposure_changed)
             exp_ms = QtWidgets.QLabel(d)
             row = QtWidgets.QHBoxLayout()
@@ -405,6 +406,7 @@ class FocusController:
             gain = QtWidgets.QSpinBox(d)
             gain.setRange(0, 10000)
             gain.setToolTip('Усиление (ISO), единицы драйвера')
+            gain.setKeyboardTracking(False)
             gain.valueChanged.connect(self._dlg_gain_changed)
             lay.addRow('Усиление', gain)
 
@@ -433,6 +435,11 @@ class FocusController:
             box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close, parent=d)
             box.rejected.connect(d.close)
             lay.addRow(box)
+            # QDialog presses its first "auto default" button on Enter: Enter in
+            # the exposure field switched auto exposure back on
+            for b in d.findChildren(QtWidgets.QPushButton):
+                b.setAutoDefault(False)
+                b.setDefault(False)
 
             timer = QtCore.QTimer(d)
             timer.setInterval(1000)
