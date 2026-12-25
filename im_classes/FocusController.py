@@ -77,6 +77,8 @@ class FocusController:
         self._auto_before_glow = None
         self._auto_known = None     # auto exposure state, when the driver cannot report it
         self._cam_dialog = None
+        self._dlg = None
+        self._dlg_busy = False
         self._blocked = []
 
         self.sig.frame.connect(self._on_frame)
@@ -378,51 +380,141 @@ class FocusController:
         self._auto_before_glow = None
 
     def show_camera_settings(self):
-        '''Our small dialog: smoothing of the glow reading, the camera's own
-        dialog (exposure, gain, auto modes) and the current values.'''
+        '''One window with what is changed often: exposure, gain, auto
+        exposure, the glow smoothing; the rest is in the driver's own dialog.
+        The fields show the driver's live values (read every second) and
+        write to the driver at once; the program keeps no copies of them.'''
         m = self.m
-        d = getattr(self, '_cam_dialog', None)
-        if d is None:
+        if self._cam_dialog is None:
             d = QtWidgets.QDialog(m)
             d.setWindowTitle('Настройки камеры')
             lay = QtWidgets.QFormLayout(d)
-            sp = QtWidgets.QDoubleSpinBox(d)
-            sp.setRange(0.1, 30.0)
-            sp.setDecimals(1)
-            sp.setSingleStep(0.5)
-            sp.setSuffix(' с')
-            sp.setToolTip('В «Свечении» G — медиана кадров за это время: больше — ровнее, но медленнее отклик')
-            sp.valueChanged.connect(lambda v: self._set_cfg('glow_avg_s', float(v)))
-            lay.addRow('Сглаживание свечения', sp)
-            auto = QtWidgets.QPushButton('Всё автоматически (экспозиция, баланс белого, фокус)', d)
-            auto.setToolTip('Одним нажатием включает авторежимы драйвера, до которых достаёт программа. '
-                            'Драйвер обычно запоминает их и для следующих запусков')
-            auto.clicked.connect(self.set_camera_auto)
-            lay.addRow(auto)
-            btn = QtWidgets.QPushButton('Окно драйвера… (усиление, яркость и прочее)', d)
-            btn.clicked.connect(self.show_driver_settings)
-            lay.addRow(btn)
-            info = QtWidgets.QLabel(d)
-            lay.addRow(info)
+
+            exp = QtWidgets.QSpinBox(d)
+            exp.setRange(-13, 10)
+            exp.setToolTip('Единицы драйвера; для DirectShow — log2 секунд: −6 ≈ 16 мс, −3 ≈ 125 мс, −1 = 0,5 с. '
+                           'Изменение выключает автоэкспозицию')
+            exp.valueChanged.connect(self._dlg_exposure_changed)
+            exp_ms = QtWidgets.QLabel(d)
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(exp)
+            row.addWidget(exp_ms)
+            lay.addRow('Экспозиция', row)
+
+            gain = QtWidgets.QSpinBox(d)
+            gain.setRange(0, 10000)
+            gain.setToolTip('Усиление (ISO), единицы драйвера')
+            gain.valueChanged.connect(self._dlg_gain_changed)
+            lay.addRow('Усиление', gain)
+
+            auto_exp = QtWidgets.QPushButton('Автоматическая экспозиция', d)
+            auto_exp.clicked.connect(self.set_auto_exposure_on)
+            lay.addRow(auto_exp)
+            auto_all = QtWidgets.QPushButton('Всё автоматически (экспозиция, баланс белого, фокус)', d)
+            auto_all.clicked.connect(self.set_camera_auto)
+            lay.addRow(auto_all)
+
+            state = QtWidgets.QLabel(d)
+            lay.addRow(state)
+
+            sm = QtWidgets.QDoubleSpinBox(d)
+            sm.setRange(0.1, 30.0)
+            sm.setDecimals(1)
+            sm.setSingleStep(0.5)
+            sm.setSuffix(' с')
+            sm.setToolTip('В «Свечении» G и N — медиана кадров за это время: больше — ровнее, но медленнее отклик')
+            sm.valueChanged.connect(lambda v: self._set_cfg('glow_avg_s', float(v)))
+            lay.addRow('Сглаживание свечения', sm)
+
+            drv = QtWidgets.QPushButton('Остальные настройки (окно драйвера)…', d)
+            drv.clicked.connect(self.show_driver_settings)
+            lay.addRow(drv)
             box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close, parent=d)
             box.rejected.connect(d.close)
             lay.addRow(box)
-            self._cam_dialog, self._cam_dialog_spin, self._cam_dialog_info = d, sp, info
-        self._cam_dialog_spin.blockSignals(True)
-        self._cam_dialog_spin.setValue(float(self.session.cfg.get('glow_avg_s', 1.0)))
-        self._cam_dialog_spin.blockSignals(False)
-        self._cam_dialog_info.setText('камера не подключена' if not self.loop_running else '')
-        if self.loop_running:
-            def read():
-                return self.cam.get_exposure(), self.cam.get_gain()
 
-            def show(v):
-                e, g = v
-                self._cam_dialog_info.setText('Сейчас: экспозиция %s, усиление %s' % (
-                    '—' if e is None else '%g' % e, '—' if g is None else '%g' % g))
-            self._in_background(lambda: self._call_in_loop(read), on_done=show)
-        d.show()
-        d.raise_()
+            timer = QtCore.QTimer(d)
+            timer.setInterval(1000)
+            timer.timeout.connect(self._dlg_refresh)
+            d.finished.connect(lambda *_: timer.stop())
+            self._cam_dialog = d
+            self._dlg = dict(exp=exp, exp_ms=exp_ms, gain=gain, state=state, smooth=sm, timer=timer)
+        w = self._dlg
+        w['smooth'].blockSignals(True)
+        w['smooth'].setValue(float(self.session.cfg.get('glow_avg_s', 1.0)))
+        w['smooth'].blockSignals(False)
+        self._dlg_refresh()
+        w['timer'].start()
+        self._cam_dialog.show()
+        self._cam_dialog.raise_()
+
+    def _dlg_refresh(self):
+        '''Show the driver's current values in the dialog (not over a field being edited).'''
+        w = getattr(self, '_dlg', None)
+        if w is None:
+            return
+        connected = self.loop_running
+        for k in ('exp', 'gain'):
+            w[k].setEnabled(connected)
+        if not connected:
+            w['state'].setText('Камера не подключена')
+            return
+        if self._dlg_busy:
+            return
+        self._dlg_busy = True
+
+        def read():
+            return self.cam.get_exposure(), self.cam.get_gain()
+
+        def show(v):
+            self._dlg_busy = False
+            e, g = v
+            for key, val in (('exp', e), ('gain', g)):
+                box = w[key]
+                if val is not None and not box.hasFocus():
+                    box.blockSignals(True)
+                    box.setValue(int(round(val)))
+                    box.blockSignals(False)
+            self._dlg_show_ms()
+            auto = {True: 'автоматическая', False: 'ручная', None: 'режим неизвестен'}[self._auto_known]
+            w['state'].setText('Экспозиция: %s%s' % (auto, ' · идёт «Свечение»' if self._mode == 'glow' else ''))
+        self._in_background(lambda: self._call_in_loop(read), on_done=show)
+        # if the read fails, allow the next one
+        QtCore.QTimer.singleShot(3000, lambda: setattr(self, '_dlg_busy', False))
+
+    def _dlg_show_ms(self):
+        w = self._dlg
+        v = int(w['exp'].value())
+        w['exp_ms'].setText('≈ %s' % ('%.0f мс' % (1000 * 2.0 ** v) if v < 0 else '%g с' % 2.0 ** v)
+                            if v <= 0 else '')
+
+    def _dlg_exposure_changed(self, v):
+        self._dlg_show_ms()
+        if not self.loop_running:
+            return
+
+        def job():
+            self.cam.set_auto_exposure(False, others=False)
+            self.cam.set_exposure(int(v))
+            self._auto_known = False
+        self._in_background(lambda: self._call_in_loop(job))
+
+    def _dlg_gain_changed(self, v):
+        if self.loop_running:
+            self._in_background(lambda: self._call_in_loop(lambda: self.cam.set_gain(int(v))))
+
+    def set_auto_exposure_on(self):
+        if not self.loop_running:
+            self.m.logWarningText('Автоэкспозиция: камера не подключена')
+            return
+        if self._mode == 'glow':
+            self.m.logWarningText('Идёт «Свечение»: с автоэкспозицией G между кадрами несравнимы')
+
+        def job():
+            self.cam.set_auto_exposure(True, others=False)
+            self._auto_known = True
+        self._in_background(lambda: self._call_in_loop(job),
+                            on_done=lambda _: self.m.logText('Автоэкспозиция включена'))
 
     def set_camera_auto(self):
         '''One click instead of ticking every «Auto» box in the driver's dialog.'''

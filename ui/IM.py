@@ -798,7 +798,7 @@ class Ui_MainWindow(object):
         self.focusCamLabel.setText(_translate("MainWindow", "Камера №"))
         self.camIndexBox.setToolTip(_translate("MainWindow", "−1 — кадры из папки saves/microscope"))
         self.camConnectButton.setText(_translate("MainWindow", "Подключить"))
-        self.focusDriverSettingsButton.setToolTip(_translate("MainWindow", "Сглаживание свечения; окно драйвера камеры: экспозиция, усиление, авторежимы"))
+        self.focusDriverSettingsButton.setToolTip(_translate("MainWindow", "Экспозиция, усиление, автоэкспозиция, сглаживание свечения; остальное — окно драйвера"))
         self.focusDriverSettingsButton.setText(_translate("MainWindow", "Настройки камеры…"))
         self.focusParamsBox.setTitle(_translate("MainWindow", "Параметры"))
         self.fiberDiamBoxLabel.setText(_translate("MainWindow", "Диаметр волокна, мкм"))
