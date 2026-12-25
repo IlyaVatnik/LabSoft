@@ -252,3 +252,21 @@ def test_delta_from_pixels_and_scan_rescale():
     s._rescale_scan()
     assert all(p.k_mm_per_px == pytest.approx(0.03500) for p in s.scan_points)
     assert all(abs(p.delta_mm) < 1e-9 for p in s.scan_points)
+
+
+def test_glow_median_ignores_single_outlier():
+    s = FocusSession(config=load_config(None))
+    s.glow_start()
+
+    def frame(level):
+        img = np.full((200, 300), 5, np.float32)
+        img[100:104, 150:156] = level
+        return img
+    for level in (100, 100, 240, 100, 100):      # one frame flickers
+        st, _ = s.glow_update(frame(level), window_s=10.0)
+    ref = FocusSession(config=load_config(None))
+    ref.glow_start()
+    for _ in range(5):
+        st_ref, _ = ref.glow_update(frame(100), window_s=10.0)
+    assert st.n_avg == 5
+    assert st.G == pytest.approx(st_ref.G)

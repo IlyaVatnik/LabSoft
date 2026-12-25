@@ -114,8 +114,10 @@ class GapCamera:
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.requested_height)
         self._cap = cap
 
-        self.set_auto_exposure(False)
+        # exposure, gain and auto modes are left as the driver has them (set
+        # in its own dialog); only an explicitly given exposure is applied
         if self.exposure is not None:
+            self.set_auto_exposure(False)
             self.set_exposure(self.exposure)
 
         self.width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))

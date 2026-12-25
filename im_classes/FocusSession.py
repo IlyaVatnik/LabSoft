@@ -28,11 +28,6 @@ from im_classes import GapMeasure as GM
 
 DEFAULT_CONFIG = dict(
     camera_index=0,
-    exposure_lit=None,       # driver units (DirectShow: log2 s); None = keep the driver's value
-    exposure_lit_auto=False, # driver auto-exposure for the lit frame
-    gain_lit=None,           # sensor gain ("ISO"), driver units; None = keep the driver's value
-    gain_glow=None,          # gain in the glow mode; None = keep the current one
-    exposure_glow=None,
     n_avg=5,
     settle_s=0.5,
     tol_um=50.0,
@@ -45,6 +40,7 @@ DEFAULT_CONFIG = dict(
     k_lens_shift=None,       # mm/px from the 5 mm lens shift calibration
     lens_shift_mm=5.0,
     cv_enabled=True,         # image processing in the live preview
+    glow_avg_s=1.0,          # glow: G is the median over the last glow_avg_s seconds of frames
     scale_avg_n=30,          # scale from the prong tips: median of the last N frames (0 = per frame)
     scale_jump_rel=0.005,    # a steady change of the scale by more than this restarts the median
     params=dict(GM.DEFAULT_PARAMS),
@@ -131,6 +127,7 @@ class GlowState:
     saturated: bool = False
     spot: tuple = None
     history: list = field(default_factory=list)   # (t, G)
+    n_avg: int = 0                   # frames in the median
 
 
 class FocusSession:
@@ -439,8 +436,10 @@ class FocusSession:
         self.glow = GlowState()
         self._glow_t0 = time.time()
 
-    def glow_update(self, gray, window_s=0.5):
-        '''Process one dark frame; returns (GlowState, GlowResult).'''
+    def glow_update(self, gray, window_s=1.0):
+        '''Process one dark frame; returns (GlowState, GlowResult). G is the
+        median of the frames of the last window_s seconds: single outliers
+        (a flicker, a jump of the fiber) do not move it.'''
         ref = self.last
         fiber = ref.fiber if ref is not None else None
         cross = ref.cross if ref is not None and ref.ok else None
@@ -449,7 +448,8 @@ class FocusSession:
         st = self.glow
         st.history.append((now - (self._glow_t0 or now), gl.G if gl.ok else 0.0))
         recent = [g for t, g in st.history if t >= st.history[-1][0] - window_s]
-        st.G = float(np.mean(recent)) if recent else 0.0
+        st.G = float(np.median(recent)) if recent else 0.0
+        st.n_avg = len(recent)
         st.G_max = max(st.G_max, st.G)
         st.percent = 100.0 * st.G / st.G_max if st.G_max > 0 else 0.0
         st.saturated = gl.saturated
