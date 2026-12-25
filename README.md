@@ -27,8 +27,9 @@ The program to make impulses.
 * **Laser power** line above the tabs shows the power measured by the closed loop sensor of the
   laser (read from UC-2000 twice a second), in % of the rated power and in W, and the setpoint.
   The sensor is before the shutter, so the value does not depend on the shutter state. Orange —
-  the measured power does not follow the setpoint. Rated power (25 W for 48-2) is `RATED_POWER_W`
-  in `im_classes/LaserPowerMonitor.py`.
+  the measured power does not follow the setpoint. Watts are the power at the fiber (after the
+  mirrors), proportional to the reading: 19.5 % = 6.4 W measured with an external power meter
+  (2026-12-25); `CALIB_PERCENT`, `CALIB_WATTS` in `im_classes/LaserPowerMonitor.py`.
 * **«Фокус» tab** — lens–fiber focus control with the USB microscope (Levenhuk Discovery Artisan 32)
   and the printed reference template on the RSP1/M mount. See
   *ТЗ модуль контроля зазора линза–волокно для ImpulseMaker.md*. In short:

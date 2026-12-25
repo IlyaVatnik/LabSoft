@@ -3,7 +3,12 @@ import threading
 
 from PyQt5 import QtCore
 
-RATED_POWER_W = 25.0  # Synrad 48-2; UC-2000 reports the power in % of it
+# UC-2000 reports the power in % of the rated power. Watts shown are the power that
+# reaches the fiber (after the 4 mirrors), from a measurement with an external power meter:
+# 19.5 % (closed loop reading) -> 6.4 W at the fiber (2026-12-25). Assumed proportional.
+CALIB_PERCENT = 19.5
+CALIB_WATTS = 6.4
+W_PER_PERCENT = CALIB_WATTS / CALIB_PERCENT
 POLL_PERIOD = 0.5  # s
 MAX_FAILS = 2  # failed polls in a row before the value is removed from the screen
 
@@ -12,7 +17,7 @@ def describe(status):
     '''(text, warning flag) for the label; status is LaserStatus.'''
     if status.power is None:
         return 'Laser power: not measured (UC-2000 is not in a closed loop mode)', status.is_on
-    text = 'Laser power: %.1f %% = %.2f W' % (status.power, status.power / 100 * RATED_POWER_W)
+    text = 'Laser power: %.1f %% = %.2f W at the fiber' % (status.power, status.power * W_PER_PERCENT)
     if not status.is_on:
         return text + '   (laser off, set %.1f %%)' % status.setpoint, False
     # regulation is +-2 % of the setpoint, the resolution of the reading is 0.5 %
@@ -28,7 +33,9 @@ class LaserPowerMonitor(QtCore.QObject):
         super().__init__(main)
         self.main = main
         self.label = label
-        self.label.setToolTip('Measured at the laser output, before the shutter.\n'
+        self.label.setToolTip('Measured by the laser closed loop sensor, before the shutter;\n'
+                              'W: power at the fiber (after the mirrors), calibrated: %.1f %% = %.1f W.\n'
+                              % (CALIB_PERCENT, CALIB_WATTS) +
                               'Orange: the power does not follow the setpoint '
                               '(warming up or out of the 20-80 % control range)')
         self.updated.connect(self.show)

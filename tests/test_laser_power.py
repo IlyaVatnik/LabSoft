@@ -30,7 +30,7 @@ def test_manual_example():
 def test_closed_loop():
     status = parseStatus(answer(0b00111011, 0x76, 38, 39))
     assert status == LaserStatus(3, True, 19.0, 19.5)
-    assert describe(status) == ('Laser power: 19.5 % = 4.88 W   (set 19.0 %)', False)
+    assert describe(status) == ('Laser power: 19.5 % = 6.40 W at the fiber   (set 19.0 %)', False)
 
 
 def test_warning_only_when_on():
