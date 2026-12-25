@@ -700,17 +700,24 @@ class FocusController:
             g = [h[1] for h in hist]
             n = [h[2] if len(h) > 2 else float('nan') for h in hist]
             ax = self._clear_plot()
+            # brightness: the main (larger) panel; spot size: a smaller one below
+            ax_n = self._split_plot()
             ax.plot(t, g, color='m', lw=1)
             ax.axhline(st.G_max, color='m', ls='--', lw=0.8)
-            ax.set_xlabel('t, с')
-            ax.set_ylabel('G (яркость)', color='m')
-            # spot size on its own axis (in focus: brightest, possibly smallest)
-            ax2 = ax.twinx()
-            self._twin_ax = ax2
-            ax2.plot(t, n, color='tab:blue', lw=1)
+            ax.set_ylabel('G (яркость)')
+            if ax_n is None:            # no figure to split (should not happen)
+                ax.set_xlabel('t, с')
+                self.canvas.draw()
+                return
+            ax.tick_params(labelbottom=False)
+            ax_n.plot(t, n, color='tab:blue', lw=1)
             if np.isfinite(st.N_min):
-                ax2.axhline(st.N_min, color='tab:blue', ls='--', lw=0.8)
-            ax2.set_ylabel('N, пикс. (размер пятна)', color='tab:blue')
+                ax_n.axhline(st.N_min, color='tab:blue', ls='--', lw=0.8)
+            nn = [v for v in n if np.isfinite(v)]
+            ax_n.set_ylim(0, max(nn) * 1.1 + 1 if nn else 1)
+            ax_n.set_xlim(ax.get_xlim())
+            ax_n.set_ylabel('N, пикс.')
+            ax_n.set_xlabel('t, с')
             self.canvas.draw()
 
     def _clear_plot(self):
@@ -720,12 +727,34 @@ class FocusController:
         fig = getattr(self.canvas, 'figure', None)
         if ax2 is not None and fig is not None and ax2 in fig.axes:
             fig.delaxes(ax2)
-        tw = getattr(self, '_twin_ax', None)
-        if tw is not None and fig is not None and tw in fig.axes:
-            fig.delaxes(tw)
-        self._twin_ax = None
-        self.canvas.axes.cla()
-        return self.canvas.axes
+        for name in ('_twin_ax', '_sub_ax'):
+            extra = getattr(self, name, None)
+            if extra is not None and fig is not None and extra in fig.axes:
+                fig.delaxes(extra)
+            setattr(self, name, None)
+        ax = self.canvas.axes
+        if getattr(self, '_main_pos', None) is not None:
+            ax.set_position(self._main_pos)      # back to the full panel
+        ax.cla()
+        return ax
+
+    def _split_plot(self, ratio=0.3, gap=0.06):
+        '''Shrink the main axes to the top part of its panel and add a smaller
+        axes below it (ratio of the panel height). Undone by _clear_plot.'''
+        fig = getattr(self.canvas, 'figure', None)
+        ax = self.canvas.axes
+        if fig is None:
+            return None
+        if getattr(self, '_main_pos', None) is None:
+            self._main_pos = ax.get_position()
+        p = self._main_pos
+        lift = 0.04                     # room for the time label under the lower panel
+        y0, height = p.y0 + lift, p.height - lift
+        h_sub = height * ratio
+        h_gap = height * gap
+        ax.set_position([p.x0, y0 + h_sub + h_gap, p.width, height - h_sub - h_gap])
+        self._sub_ax = fig.add_axes([p.x0, y0, p.width, h_sub])
+        return self._sub_ax
 
     def _on_log(self, text, warn):
         (self.m.logWarningText if warn else self.m.logText)(text)
