@@ -34,8 +34,8 @@ def _format_duration(seconds):
     return f"{m}:{s:02d}"
 
 
-_version_ = '2.5'
-_date_ = '2026.12.07'
+_version_ = '2.6'
+_date_ = '2026.12.25'
 
 
 class MplCanvas(FigureCanvasQTAgg):
