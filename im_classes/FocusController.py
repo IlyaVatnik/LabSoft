@@ -254,6 +254,7 @@ class FocusController:
                 # exposure, gain etc.: the driver's own settings (button «Настройки камеры…»)
                 self.cam = GapCamera(index=idx)
             self.cam.open()
+            self._auto_known = None
             self.session.reset_scale()   # new camera position/zoom: new scale
         except Exception as exc:
             self.m.logWarningText('Камера не открылась: ' + str(exc))
@@ -495,9 +496,16 @@ class FocusController:
 
         def job():
             self.cam.set_auto_exposure(False, others=False)
-            self.cam.set_exposure(int(v))
+            ok = self.cam.set_exposure(int(v))
             self._auto_known = False
-        self._in_background(lambda: self._call_in_loop(job))
+            return ok, self.cam.get_exposure()
+
+        def done(r):
+            ok, now = r
+            if not ok:
+                self.m.logWarningText('Экспозиция %d не принята драйвером (сейчас %s)' % (
+                    v, '—' if now is None else '%g' % now))
+        self._in_background(lambda: self._call_in_loop(job), on_done=done)
 
     def _dlg_gain_changed(self, v):
         if self.loop_running:
@@ -543,6 +551,9 @@ class FocusController:
         if not self.loop_running:
             self.m.logWarningText('Окно драйвера: камера не подключена')
             return
+
+        # auto exposure can be changed there unseen: do not "restore" it after the glow mode
+        self._auto_known = None
 
         def done(ok):
             if not ok:

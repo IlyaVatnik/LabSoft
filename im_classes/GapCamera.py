@@ -184,16 +184,36 @@ class GapCamera:
                     except Exception:
                         pass
 
+    def _is_dshow(self):
+        try:
+            return self._cap.getBackendName() == 'DSHOW'
+        except Exception:
+            return False
+
     def set_exposure(self, value):
-        '''Set manual exposure (driver specific units).'''
+        '''Set manual exposure (driver specific units). Returns True if the
+        driver reports the requested value afterwards.
+
+        OpenCV's DirectShow backend writes CAP_PROP_EXPOSURE with flags = 0,
+        i.e. without the "manual" flag, and a driver may take that as a return
+        to auto exposure. CAP_PROP_AUTO_EXPOSURE = off rewrites the current
+        value WITH the manual flag, so it must be the last write.'''
         if value is not None:
             self.exposure = value
         if self._cap is None or value is None:
-            return
-        try:
-            self._cap.set(cv2.CAP_PROP_EXPOSURE, float(value))
-        except Exception:
-            pass
+            return False
+        dshow = self._is_dshow()
+        for _ in range(3 if dshow else 1):   # auto may change the value between the two writes
+            try:
+                self._cap.set(cv2.CAP_PROP_EXPOSURE, float(value))
+            except Exception:
+                pass
+            if dshow:
+                self.set_auto_exposure(False, others=False)
+            now = self.get_exposure()
+            if now is not None and abs(now - float(value)) < 0.5:
+                return True
+        return False
 
     def set_all_auto(self, exposure=True):
         '''Switch on the driver's auto modes that OpenCV can reach: exposure,
