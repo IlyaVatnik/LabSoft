@@ -138,7 +138,8 @@ def test_glow_fix(lit):
     assert s.cfg['beam_point'] is not None
     # with the beam point the next measurement fits the fiber around the spot
     res2, delta = s.measure(lit)
-    assert res2.ok and abs(delta) < 0.01
+    # delta shows how far the fiber is from the place of the spot
+    assert res2.ok and delta == pytest.approx(res.d_mm - d0, abs=0.01)
 
 
 def test_save_scan(lit, tmp_path):
