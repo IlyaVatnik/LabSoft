@@ -11,6 +11,7 @@ import json
 from im_classes.CustomTable import CustomTable
 from im_classes.FocusController import FocusController
 from im_classes.LaserPowerMonitor import LaserPowerMonitor
+from im_classes.ShutterMonitor import ShutterMonitor
 from common.Common import Worker, CommonClass, resource_path
 from common import AppSettings
 from matplotlib.figure import Figure
@@ -120,6 +121,11 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.laserPower = LaserPowerMonitor(self, self.laserPowerLabel)
         if not DEBUG:
             self.laserPower.start()
+
+        # state of the shutter on its button
+        self.shutterState = ShutterMonitor(self, self.toggleShutterButton)
+        if not DEBUG:
+            self.shutterState.start()
 
         # resizable window: the tabs and the log grow, the left column stays
         self._baseGeometry = {w: w.geometry() for w in (self.tabWidget, self.LogBox, self.LogField)}
@@ -971,6 +977,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             self.Shutter.setToggle()
         except:
             self.logWarningText(str(sys.exc_info()[1]))
+        self.shutterState.refresh()
 
     def shutUp(self, N, Topen, Tclose):
         self.Shutter.setMode(4)
@@ -1137,6 +1144,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         except Exception:
             pass
         self.laserPower.stop()
+        self.shutterState.stop()
         if self.laserIsOn:
             try:
                 self.Laser.setOff()

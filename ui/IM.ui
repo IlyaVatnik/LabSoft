@@ -377,7 +377,7 @@
         <x>320</x>
         <y>140</y>
         <width>211</width>
-        <height>191</height>
+        <height>216</height>
        </rect>
       </property>
       <property name="title">
@@ -506,14 +506,14 @@
         </layout>
        </item>
        <item>
+        <widget class="QPushButton" name="toggleShutterButton">
+         <property name="text">
+          <string>Shutter</string>
+         </property>
+        </widget>
+       </item>
+       <item>
         <layout class="QHBoxLayout" name="horizontalLayout_2">
-         <item>
-          <widget class="QPushButton" name="toggleShutterButton">
-           <property name="text">
-            <string>Shutter</string>
-           </property>
-          </widget>
-         </item>
          <item>
           <widget class="QPushButton" name="laserButton">
            <property name="toolTip">
@@ -564,7 +564,7 @@
       <property name="geometry">
        <rect>
         <x>325</x>
-        <y>336</y>
+        <y>359</y>
         <width>205</width>
         <height>20</height>
        </rect>

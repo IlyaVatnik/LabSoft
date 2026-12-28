@@ -25,7 +25,10 @@ The program to make impulses.
 * **Menu «Настройки»**: save / load the values of all input fields of the window (laser, shutter,
   anneal, ports, focus tab, …) to `ImpulseMaker_settings.json` (Ctrl+S), or to / from another file.
   The default file is loaded automatically at start. Shot tables and the code stay in .ims files.
-* **Laser ON/OFF** button (next to *Shutter* in the anneal box) switches the CO2 laser on with
+* **Shutter** button shows the state read from the SC10 controller twice a second (also if the shutter
+  was switched from its front panel): *Шаттер открыт* (red), *Шаттер закрыт*, *Шаттер: импульсы*
+  (shots are running), *Шаттер: нет связи*. A press opens / closes the shutter.
+* **Laser ON/OFF** button (below the shutter button in the anneal box) switches the CO2 laser on with
   the power from *Laser power*.
 * **Laser power** line above the tabs shows the power measured by the closed loop sensor of the
   laser (read from UC-2000 twice a second), in % of the rated power and in W, and the setpoint.
