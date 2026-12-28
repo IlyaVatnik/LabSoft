@@ -125,9 +125,10 @@ class GlowState:
     G_max: float = 0.0
     percent: float = 0.0
     s_mm: float = float('nan')
-    d_mm: float = float('nan')       # spot -> lens along the lens axis (no fiber in the lit frame)
+    d_mm: float = float('nan')       # spot -> lens along the lens axis
     saturated: bool = False
-    spot: tuple = None
+    spot: tuple = None               # (x, y), median over the averaging window
+    spots: list = field(default_factory=list)     # recent (t, x, y)
     history: list = field(default_factory=list)   # (t, G, N)
     n_avg: int = 0                   # frames in the median
     N: float = 0.0                   # spot size, px (median), see glow_metric n_px
@@ -140,6 +141,8 @@ class FocusSession:
         self.cfg = config if config is not None else load_config(config_path)
         self.last = None             # last good MeasureResult
         self.last_template = None    # last MeasureResult with the template found, fiber or not
+        self.last_template_time = None
+        self.glow_fix_info = {}
         self.last_frame = None
         self.axis_hint = None        # (mid, axis) from a two-prong frame
         self.scan_points = []
@@ -189,6 +192,7 @@ class FocusSession:
             # the template is tracked also without a fiber in the frame
             self._smooth_scale(res)
             self.last_template = res
+            self.last_template_time = time.time()
             if len(res.tips) == 2:
                 self.axis_hint = (res.mid.copy(), res.axis.copy())
         if res.ok:
@@ -459,9 +463,9 @@ class FocusSession:
         median of the frames of the last window_s seconds: single outliers
         (a flicker, a jump of the fiber) do not move it.
 
-        If the last lit frame had the template but no fiber (a small object
-        is heated instead), the spot is measured from the template alone:
-        s_mm across the lens axis and d_mm along it.'''
+        d_mm (spot to lens) is measured from the last seen template; if that
+        frame had no fiber (a small object is heated instead), s_mm is too.
+        Frames with the lighting on do not change the spot.'''
         ref = self.last
         tmpl = self.last_template
         no_fiber = tmpl is not None and not tmpl.ok
@@ -470,7 +474,7 @@ class FocusSession:
         fiber = ref.fiber if ref is not None else None
         cross = ref.cross if ref is not None and ref.ok else None
         gl = GM.glow_metric(gray, fiber, ref_point=cross,
-                            template=(tmpl.mid, tmpl.axis) if no_fiber else None,
+                            template=(tmpl.mid, tmpl.axis) if tmpl is not None else None,
                             area_level=float(self.cfg.get('glow_area_level', 0.3)))
         now = time.time()
         st = self.glow
@@ -487,12 +491,12 @@ class FocusSession:
         st.G_max = max(st.G_max, st.G)
         st.percent = 100.0 * st.G / st.G_max if st.G_max > 0 else 0.0
         st.saturated = gl.saturated
-        if gl.ok:
-            st.spot = (gl.x, gl.y)
+        if gl.ok and not GM.is_lit(gray):
+            st.spots = [q for q in st.spots if q[0] >= t_last - window_s] + [(t_last, gl.x, gl.y)]
+            st.spot = tuple(float(v) for v in np.median([q[1:] for q in st.spots], axis=0))
             st.s_mm = gl.s_px * ref.k_mm_per_px if cross is not None or no_fiber else float('nan')
-            p = self.cfg['params']
-            st.d_mm = gl.t_px * ref.k_mm_per_px + p['prong_offset_mm'] + p['lens_offset_mm'] \
-                if no_fiber else float('nan')
+            if tmpl is not None:
+                st.d_mm = self._spot_distance(st.spot, tmpl)[2]
         if len(st.history) > 5000:
             st.history = st.history[-5000:]
         return st, gl
@@ -508,11 +512,40 @@ class FocusSession:
                                 N=float(st.N), N_min=float(st.N_min) if np.isfinite(st.N_min) else float('nan'),
                                 time=time.strftime('%Y-%m-%d %H:%M:%S'))
 
-    def glow_fix(self, res):
-        '''After the lighting is back: d0 = current d, beam point = glow spot.'''
-        if res is None or not res.ok:
-            raise ValueError('нет достоверного измерения с подсветкой' + self._why(res))
-        self._store_d0(res)
+    def _spot_distance(self, spot, tmpl):
+        '''(t_px, s_px, d_mm) of an image point relative to the lens: t along
+        the lens axis from the tip line, s across it (+ to the right).'''
+        v = np.asarray(spot, float) - tmpl.mid
+        across = np.array([-tmpl.axis[1], tmpl.axis[0]])
+        if across[0] < 0:
+            across = -across
+        t = float(np.dot(v, tmpl.axis))
+        p = self.cfg['params']
+        return t, float(np.dot(v, across)), t * tmpl.k_mm_per_px + p['prong_offset_mm'] + p['lens_offset_mm']
+
+    def glow_fix(self, res=None):
+        '''d0 = distance from the lens to the glowing spot seen in the dark.
+
+        The spot comes from the glow mode, the lens (axis, scale) from the
+        template: in *res*, a frame taken now, if the template is visible in
+        it, otherwise in the last frame where it was. A fiber is not needed.
+        Details are left in ``glow_fix_info``.'''
+        spot = self.glow.spot if self.glow is not None else None
+        if spot is None:
+            raise ValueError('нет светящейся точки: включите «Свечение» при выключенной подсветке')
+        current = res is not None and res.template_ok
+        tmpl = res if current else self.last_template
+        if tmpl is None:
+            raise ValueError('шаблон ещё ни разу не был найден: нужен хотя бы один кадр с подсветкой')
+        t_px, s_px, d_mm = self._spot_distance(spot, tmpl)
+        if t_px <= 0:
+            raise ValueError('светящаяся точка не перед линзой: это не то пятно или шаблон сдвинулся')
+        self.glow_fix_info = dict(
+            template_now=current, template_time=time.time() if current else self.last_template_time,
+            s_mm=s_px * tmpl.k_mm_per_px, d_fiber_mm=res.d_mm if current and res.ok else float('nan'))
+        self.cfg['d0_mm'] = float(d_mm)
+        self.cfg['d0_t_px'] = t_px
+        self.cfg['d0_k_mm_per_px'] = float(tmpl.k_mm_per_px)
         fin = getattr(self, '_glow_final', None)
         if fin is None and self.glow is not None and self.glow.history:
             self.glow_stop()
@@ -523,8 +556,7 @@ class FocusSession:
                             glow_saturated=fin['saturated'], glow_time=fin['time'])
             if np.isfinite(fin.get('N', float('nan'))):
                 self.cfg.update(glow_N=fin['N'], glow_N_min=fin['N_min'] if np.isfinite(fin['N_min']) else None)
-        if self.glow is not None and self.glow.spot is not None:
-            self.cfg['beam_point'] = [float(self.glow.spot[0]), float(self.glow.spot[1])]
+        self.cfg['beam_point'] = [float(spot[0]), float(spot[1])]
         self.save()
         return self.cfg['d0_mm'], self.cfg['d0_mm'] - float(self.cfg['params']['bfl_mm'])
 

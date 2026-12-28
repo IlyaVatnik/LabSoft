@@ -834,6 +834,13 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
 # --------------------------------------------------------------------------
 # glow
 
+def is_lit(gray, level=40, max_part=0.03):
+    '''True if a large part of the frame is bright: the microscope lighting is
+    on, and the brightest place is the template or the fork, not a hot spot.'''
+    gray = to_gray(gray)[::4, ::4]
+    return bool(np.mean(gray > min(float(np.median(gray)), 60.0) + level) > max_part)
+
+
 def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=250, min_contrast=15,
                 area_level=0.5, area_half_px=60, template=None):
     '''Brightness of the glowing spot on the fiber (lighting off, laser on).

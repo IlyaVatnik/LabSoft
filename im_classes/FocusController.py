@@ -348,6 +348,23 @@ class FocusController:
         self.sig.log.emit('%s: экспозиция %s, усиление %s (настройки драйвера)' % (
             prefix, '—' if e is None else '%g' % e, '—' if g is None else '%g' % g), False)
 
+    def _glow_enter(self):
+        '''Look for the template once more before the lighting goes off (in the
+        preview it may be switched off by «Распознавание на кадре»).'''
+        s = self.session
+        res, _ = s.measure_avg(self.cam.grab)
+        if s.last_template is None:
+            self.sig.log.emit('Свечение: шаблон не найден — G считается, но расстояние до линзы '
+                              'неизвестно и фокус по свечению не вычислить. Нужен кадр с подсветкой', True)
+        elif not res.template_ok:
+            self.sig.log.emit('Свечение: шаблон сейчас не виден, используется кадр %s'
+                              % self._clock(s.last_template_time), False)
+        self._glow_exposure_enter()
+
+    @staticmethod
+    def _clock(t):
+        return time.strftime('%H:%M:%S', time.localtime(t))
+
     def _glow_exposure_enter(self):
         '''Glow mode needs a fixed exposure (G must be comparable between
         frames): auto exposure is switched off, the current value kept.
@@ -870,9 +887,6 @@ class FocusController:
     def toggle_glow(self, on):
         m = self.m
         if on:
-            if self.session.last_template is None:
-                m.logText('Свечение: шаблон не найден на кадре с подсветкой — G считается, '
-                          'но положение пятна относительно оси линзы не будет известно')
             if m.focusAlignButton.isChecked():
                 m.focusAlignButton.setChecked(False)
             test = self.session.cfg.get('test_pos_mm')
@@ -885,7 +899,7 @@ class FocusController:
                     self._in_background(lambda: m.Motor.move_to(test, True))
             self.session.glow_start()
             if self.loop_running:
-                self._in_background(lambda: self._call_in_loop(self._glow_exposure_enter))
+                self._in_background(lambda: self._call_in_loop(self._glow_enter))
             self._mode = 'glow'
             m.logText('Свечение: выключите подсветку микроскопа и включите лазер (кнопка Laser ON, '
                       'шаттер открыт). Максимизируйте G перископом и линзой.')
@@ -894,8 +908,9 @@ class FocusController:
             self.session.glow_stop()
             if self.loop_running:
                 self._in_background(lambda: self._call_in_loop(self._glow_exposure_exit))
-            m.logText('Свечение выключено: выключите лазер, включите подсветку, ничего не трогая, '
-                      'и нажмите «Зафиксировать фокус по свечению»')
+            m.logText('Свечение выключено, положение точки запомнено. Выключите лазер и нажмите '
+                      '«Зафиксировать фокус по свечению». Если двигали линзу, сначала включите подсветку, '
+                      'чтобы шаблон был виден')
 
     def fix_glow_focus(self):
         m = self.m
@@ -909,13 +924,23 @@ class FocusController:
             except ValueError as exc:
                 m.logWarningText('Фокус по свечению: ' + str(exc))
                 return
-            text = 'Фокус по свечению зафиксирован: d0 = %.3f мм, поправка к номиналу %+.0f мкм' % (d0, corr * 1000)
+            info = self.session.glow_fix_info
+            text = 'Фокус по свечению зафиксирован: d0 = %.3f мм, поправка к номиналу %+.0f мкм, ' \
+                   'точка %+.2f мм от оси линзы' % (d0, corr * 1000, info['s_mm'])
             g = self.session.cfg.get('glow_G')
             if g is not None:
                 text += '; G = %.0f (макс. %.0f)' % (g, self.session.cfg.get('glow_G_max', g))
                 if self.session.cfg.get('glow_N') is not None:
                     text += ', N = %.0f px' % self.session.cfg['glow_N']
             m.logText(text)
+            if not info['template_now']:
+                m.logWarningText('Шаблон сейчас не виден, взят из кадра %s. Если после этого двигали линзу '
+                                 'или микроскоп, d0 неверен: включите подсветку и зафиксируйте ещё раз'
+                                 % self._clock(info['template_time']))
+            if np.isfinite(info['d_fiber_mm']) and abs(info['d_fiber_mm'] - d0) > self.session.tol_mm:
+                m.logWarningText('Волокно на кадре с подсветкой не там, где была светящаяся точка: '
+                                 'd волокна %.3f мм, разница %+.0f мкм'
+                                 % (info['d_fiber_mm'], (info['d_fiber_mm'] - d0) * 1000))
         self._in_background(self._measure_avg, done)
 
     # ------------------------------------------------------------------

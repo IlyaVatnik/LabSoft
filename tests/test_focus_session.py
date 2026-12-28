@@ -132,7 +132,9 @@ def test_glow_fix(lit):
     assert st.G_max >= st.G > 0
     assert abs(st.s_mm) < 0.1
     d0, corr = s.glow_fix(res)
-    assert d0 == pytest.approx(res.d_mm)
+    # d0 is the distance to the glowing spot, not to the fiber line of the lit frame
+    assert d0 == pytest.approx(st.d_mm)
+    assert s.glow_fix_info['d_fiber_mm'] == pytest.approx(res.d_mm)
     assert s.cfg['beam_point'] is not None
     # with the beam point the next measurement fits the fiber around the spot
     res2, delta = s.measure(lit)
@@ -290,8 +292,8 @@ def test_glow_of_object_without_fiber(lit):
     k = full.k_mm_per_px
     assert abs(st.d_mm - (500 * k + 4.7)) < 0.1
     assert abs(abs(st.s_mm) - 100 * k) < 0.1 and np.sign(st.s_mm) == np.sign(x - (full.mid + 500 * full.axis)[0])
-    with pytest.raises(ValueError, match='нет волокна'):
-        s.glow_fix(res)
+    d0, _ = s.glow_fix(res)
+    assert d0 == pytest.approx(st.d_mm)
 
 
 def test_lens_calibration_without_fiber(lit):
@@ -303,3 +305,69 @@ def test_lens_calibration_without_fiber(lit):
     s.lens_calib_start(s.measure(a)[0])
     out = s.lens_calib_finish(s.measure(b)[0], shift_mm=1.0)
     assert abs(out['px'] - 40) < 0.5
+
+
+def _spot_frame(shape, xy, level=200):
+    img = np.full(shape, 5, np.float32)
+    cv2.circle(img, (int(round(xy[0])), int(round(xy[1]))), 3, level, -1)
+    return img
+
+
+def test_glow_fix_template_not_visible_now(lit):
+    '''d0 from the spot in the dark and the template seen before; a fiber at
+    the place of the spot then has delta = 0.'''
+    s = FocusSession(config=load_config(None))
+    full, _ = s.measure(lit)
+    s.glow_start()
+    s.glow_update(_spot_frame(lit.shape, full.cross))
+    dark, _ = s.measure(np.full(lit.shape, 5, np.float32))
+    assert not dark.template_ok
+    d0, _ = s.glow_fix(dark)
+    assert not s.glow_fix_info['template_now']
+    assert abs(d0 - full.d_mm) < 0.02
+    assert abs(s.measure(lit)[1]) < 0.02
+
+
+def test_glow_fix_uses_template_visible_now(lit):
+    '''The lens moved during the glow mode: the template of the frame taken
+    afterwards counts, not the one from before.'''
+    s = FocusSession(config=load_config(None))
+    full, _ = s.measure(lit)
+    s.glow_start()
+    s.glow_update(_spot_frame(lit.shape, full.cross))
+    M = np.float32([[1, 0, 0], [0, 1, 20]])
+    moved = cv2.warpAffine(lit, M, (lit.shape[1], lit.shape[0]), borderMode=cv2.BORDER_REPLICATE)
+    moved[600:] = 5
+    d0, _ = s.glow_fix(s.measure(moved)[0])
+    assert s.glow_fix_info['template_now']
+    assert abs((full.d_mm - d0) - 20 * abs(full.axis[1]) * full.k_mm_per_px) < 0.03
+
+
+def test_glow_fix_errors(lit):
+    s = FocusSession(config=load_config(None))
+    s.measure(lit)
+    s.glow_start()
+    with pytest.raises(ValueError, match='нет светящейся точки'):
+        s.glow_fix()
+    s = FocusSession(config=load_config(None))
+    s.glow_start()
+    s.glow_update(_spot_frame(lit.shape, (600, 800)))
+    with pytest.raises(ValueError, match='шаблон'):
+        s.glow_fix()
+    assert s.cfg['d0_mm'] is None
+
+
+@pytest.mark.parametrize('name', ['lit_template_dark_bg.jpg', 'lit_template_fork_20261223.png',
+                                  'lit_template_pink_bg.jpg'])
+def test_lit_frame_does_not_replace_spot(name):
+    '''Lighting switched on or laser off before the glow mode is left.'''
+    s = FocusSession(config=load_config(None))
+    s.glow_start()
+    for i in (1, 2, 3):
+        img = cv2.imread(os.path.join(DATA, 'glow_%d.jpg' % i))
+        assert not GM.is_lit(img)
+        s.glow_update(img)
+    spot = s.glow.spot
+    s.glow_update(cv2.imread(os.path.join(DATA, name)))
+    s.glow_update(np.full((1024, 1280), 5, np.float32))
+    assert s.glow.spot == spot
