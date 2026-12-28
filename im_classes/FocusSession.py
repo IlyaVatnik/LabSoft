@@ -125,6 +125,7 @@ class GlowState:
     G_max: float = 0.0
     percent: float = 0.0
     s_mm: float = float('nan')
+    d_mm: float = float('nan')       # spot -> lens along the lens axis (no fiber in the lit frame)
     saturated: bool = False
     spot: tuple = None
     history: list = field(default_factory=list)   # (t, G, N)
@@ -138,6 +139,7 @@ class FocusSession:
         self.config_path = config_path
         self.cfg = config if config is not None else load_config(config_path)
         self.last = None             # last good MeasureResult
+        self.last_template = None    # last MeasureResult with the template found, fiber or not
         self.last_frame = None
         self.axis_hint = None        # (mid, axis) from a two-prong frame
         self.scan_points = []
@@ -183,11 +185,14 @@ class FocusSession:
         bp = self.cfg.get('beam_point') if use_beam_point else None
         res = GM.measure(gray, self.params, hint=hint, beam_point=bp, axis_hint=self.axis_hint)
         self.last_frame = gray
-        if res.ok:
+        if res.template_ok:
+            # the template is tracked also without a fiber in the frame
             self._smooth_scale(res)
-            self.last = res
+            self.last_template = res
             if len(res.tips) == 2:
                 self.axis_hint = (res.mid.copy(), res.axis.copy())
+        if res.ok:
+            self.last = res
             return res, self.delta(res)
         return res, float('nan')
 
@@ -252,11 +257,17 @@ class FocusSession:
     def fix_focus(self, res=None):
         res = res or self.last
         if res is None or not res.ok:
-            raise ValueError('нет достоверного измерения')
+            raise ValueError('нет достоверного измерения' + self._why(res))
         self._store_d0(res)
         self._clear_glow_record()     # d0 is no longer the glow focus
         self.save()
         return self.cfg['d0_mm']
+
+    @staticmethod
+    def _why(res):
+        if res is not None and res.template_ok:
+            return ': шаблон найден, но в кадре нет волокна'
+        return ''
 
     def reset_focus(self):
         self.cfg['d0_mm'] = None
@@ -272,18 +283,18 @@ class FocusSession:
     # -- scale calibration by a known lens shift -------------------------
 
     def lens_calib_start(self, res=None):
-        res = res or self.last
-        if res is None or not res.ok or len(res.tips) != 2:
+        res = res or self.last_template
+        if res is None or not res.template_ok or len(res.tips) != 2:
             raise ValueError('нужен кадр с обоими выступами')
         self._calib_ref = res
         return res.mid.copy()
 
     def lens_calib_finish(self, res=None, shift_mm=None):
-        res = res or self.last
+        res = res or self.last_template
         ref = self._calib_ref
         if ref is None:
             raise ValueError('калибровка не начата')
-        if res is None or not res.ok or len(res.tips) != 2:
+        if res is None or not res.template_ok or len(res.tips) != 2:
             raise ValueError('нужен кадр с обоими выступами')
         shift_mm = float(shift_mm or self.cfg['lens_shift_mm'])
         dv = res.mid - ref.mid
@@ -439,18 +450,27 @@ class FocusSession:
     def glow_start(self):
         '''Start the glow mode. A lit measurement is not required: without it
         G is still measured, only the spot position relative to the lens axis
-        is unknown.'''
+        is unknown. The lit frame needs only the template, not a fiber.'''
         self.glow = GlowState()
         self._glow_t0 = time.time()
 
     def glow_update(self, gray, window_s=1.0):
         '''Process one dark frame; returns (GlowState, GlowResult). G is the
         median of the frames of the last window_s seconds: single outliers
-        (a flicker, a jump of the fiber) do not move it.'''
+        (a flicker, a jump of the fiber) do not move it.
+
+        If the last lit frame had the template but no fiber (a small object
+        is heated instead), the spot is measured from the template alone:
+        s_mm across the lens axis and d_mm along it.'''
         ref = self.last
+        tmpl = self.last_template
+        no_fiber = tmpl is not None and not tmpl.ok
+        if no_fiber:
+            ref = tmpl                   # an older fiber line is not valid any more
         fiber = ref.fiber if ref is not None else None
         cross = ref.cross if ref is not None and ref.ok else None
         gl = GM.glow_metric(gray, fiber, ref_point=cross,
+                            template=(tmpl.mid, tmpl.axis) if no_fiber else None,
                             area_level=float(self.cfg.get('glow_area_level', 0.3)))
         now = time.time()
         st = self.glow
@@ -469,7 +489,10 @@ class FocusSession:
         st.saturated = gl.saturated
         if gl.ok:
             st.spot = (gl.x, gl.y)
-            st.s_mm = gl.s_px * ref.k_mm_per_px if cross is not None else float('nan')
+            st.s_mm = gl.s_px * ref.k_mm_per_px if cross is not None or no_fiber else float('nan')
+            p = self.cfg['params']
+            st.d_mm = gl.t_px * ref.k_mm_per_px + p['prong_offset_mm'] + p['lens_offset_mm'] \
+                if no_fiber else float('nan')
         if len(st.history) > 5000:
             st.history = st.history[-5000:]
         return st, gl
@@ -488,7 +511,7 @@ class FocusSession:
     def glow_fix(self, res):
         '''After the lighting is back: d0 = current d, beam point = glow spot.'''
         if res is None or not res.ok:
-            raise ValueError('нет достоверного измерения с подсветкой')
+            raise ValueError('нет достоверного измерения с подсветкой' + self._why(res))
         self._store_d0(res)
         fin = getattr(self, '_glow_final', None)
         if fin is None and self.glow is not None and self.glow.history:

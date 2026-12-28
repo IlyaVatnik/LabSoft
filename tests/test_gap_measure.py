@@ -247,3 +247,67 @@ def test_glow_area_real_frames():
     for name in ('glow_1.jpg', 'glow_2.jpg', 'glow_3.jpg'):
         gl = G.glow_metric(G.to_gray(cv2.imread(os.path.join(DATA, name))))
         assert gl.ok and gl.n_px > 0
+
+
+# -- template without a fiber ----------------------------------------------
+
+FRAMES = ['lit_template_dark_bg.jpg', 'lit_template_fork_20261223.png']
+
+
+def without_fiber(name):
+    '''A real frame with the fiber painted over.'''
+    img = load(name)
+    f = G.find_fiber(G.to_gray(img))
+    a, b = G._line_extent(f.c, f.e, img.shape[:2])
+    mask = np.zeros(img.shape[:2], np.uint8)
+    cv2.line(mask, tuple(int(v) for v in f.c + a * f.e), tuple(int(v) for v in f.c + b * f.e), 255, 17)
+    return cv2.inpaint(img, mask, 5, cv2.INPAINT_TELEA)
+
+
+def _same_tips(a, b, tol):
+    assert len(a) == len(b) == 2
+    return all(np.hypot(*np.subtract(p, q)) < tol for p, q in zip(sorted(a), sorted(b)))
+
+
+@pytest.mark.parametrize('name', FRAMES)
+def test_template_without_fiber(name):
+    full = G.measure(load(name))
+    img = without_fiber(name)
+    r = G.measure(img)
+    assert not r.ok and r.fiber is None and r.template_ok
+    assert _same_tips(r.tips, full.tips, 0.5)
+    assert abs(r.k_mm_per_px / full.k_mm_per_px - 1) < 0.001
+    assert np.dot(r.axis, full.axis) > 0.9999          # toward the focus, not away
+    assert G.draw_overlay(img, r).shape == img.shape
+
+
+@pytest.mark.parametrize('name', FRAMES)
+@pytest.mark.parametrize('kind', ['pin', 'side', 'bright', 'black'])
+def test_template_with_objects_near_focus(name, kind):
+    full = G.measure(load(name))
+    img = without_fiber(name)
+    if kind == 'pin':
+        cv2.line(img, (640, 1023), (650, 870), (180, 180, 180), 14)
+        cv2.circle(img, (650, 860), 14, (230, 230, 230), -1)
+    elif kind == 'side':
+        cv2.line(img, (0, 700), (640, 850), (200, 200, 200), 10)
+    elif kind == 'bright':
+        img[840:] = np.random.default_rng(0).integers(120, 250, img[840:].shape)
+    else:
+        img[600:] = 5
+    r = G.measure(img)
+    assert r.template_ok and not r.ok
+    assert _same_tips(r.tips, full.tips, 5)
+
+
+def test_template_flipped_camera_not_forks():
+    '''The fork holders on the other side are not taken for the prongs.'''
+    r = G.measure(without_fiber(FRAMES[1])[::-1].copy())
+    assert r.template_ok and r.axis[1] < -0.9
+    assert all(y > 700 for _, y in r.tips)
+
+
+def test_forks_alone_are_not_a_template():
+    img = load(FRAMES[1])
+    img[:500] = 10
+    assert not G.measure(img).template_ok

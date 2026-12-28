@@ -270,3 +270,36 @@ def test_glow_median_ignores_single_outlier():
         st_ref, _ = ref.glow_update(frame(100), window_s=10.0)
     assert st.n_avg == 5
     assert st.G == pytest.approx(st_ref.G)
+
+
+def test_glow_of_object_without_fiber(lit):
+    '''Template in the lit frame, no fiber: the glowing object is located
+    relative to the lens; a fiber line from earlier frames is not used.'''
+    s = FocusSession(config=load_config(None))
+    full, _ = s.measure(lit)
+    assert full.ok
+    dark = lit.copy()
+    dark[600:] = 5                       # fiber and forks removed
+    res, delta = s.measure(dark)
+    assert res.template_ok and not res.ok and np.isnan(delta)
+    s.glow_start()
+    img = np.full(lit.shape, 5, np.float32)
+    x, y = full.mid + 500 * full.axis + 100 * np.array([-full.axis[1], full.axis[0]]) * -1
+    cv2.circle(img, (int(round(x)), int(round(y))), 3, 200, -1)
+    st, gl = s.glow_update(img)
+    k = full.k_mm_per_px
+    assert abs(st.d_mm - (500 * k + 4.7)) < 0.1
+    assert abs(abs(st.s_mm) - 100 * k) < 0.1 and np.sign(st.s_mm) == np.sign(x - (full.mid + 500 * full.axis)[0])
+    with pytest.raises(ValueError, match='нет волокна'):
+        s.glow_fix(res)
+
+
+def test_lens_calibration_without_fiber(lit):
+    s = FocusSession(config=load_config(None))
+    a = lit.copy()
+    a[600:] = 5
+    M = np.float32([[1, 0, 0], [0, 1, 40]])
+    b = cv2.warpAffine(a, M, (a.shape[1], a.shape[0]), borderMode=cv2.BORDER_REPLICATE)
+    s.lens_calib_start(s.measure(a)[0])
+    out = s.lens_calib_finish(s.measure(b)[0], shift_mm=1.0)
+    assert abs(out['px'] - 40) < 0.5

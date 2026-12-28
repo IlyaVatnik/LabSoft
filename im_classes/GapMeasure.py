@@ -13,6 +13,9 @@ Geometry (see the ТЗ, sections «Фокусное расстояние и це
   ``prong_offset_mm`` in front of the smooth face of the mount.
 * The lens centre projects to the midpoint M of the two prong tips; the lens
   axis (beam direction) is the normal to the tip line.
+* The template is searched for on its own (``find_template``), so its tips,
+  the lens axis and the scale are known also without a fiber in the frame
+  (e.g. when the focus is adjusted on small heated objects).
 * Focal distance d = distance from M along the lens axis to the fiber line,
   converted to mm, plus ``prong_offset_mm + lens_offset_mm`` (flat surface of
   the lens is recessed by ``lens_offset_mm`` = s behind the smooth face).
@@ -21,6 +24,7 @@ Geometry (see the ТЗ, sections «Фокусное расстояние и це
 Main entry points
 -----------------
 ``measure(gray, params, hint=None)``  -> ``MeasureResult``
+``find_template(gray, params)``       -> (tips, info), no fiber needed
 ``glow_metric(gray, fiber=None, ...)``     -> ``GlowResult``
 ``scan_summary(xs, deltas, tol_mm)``  -> dict
 ``draw_overlay(frame, result)``       -> BGR image for preview
@@ -96,6 +100,11 @@ class MeasureResult:
     fiber_vs_lens_deg: float = float('nan')         # fiber direction vs lens plane
     warnings: list = field(default_factory=list)
 
+    @property
+    def template_ok(self):
+        '''Lens axis and scale are known (with or without a fiber).'''
+        return self.mid is not None and self.axis is not None and bool(np.isfinite(self.k_mm_per_px))
+
 
 @dataclass
 class GlowResult:
@@ -106,6 +115,7 @@ class GlowResult:
     y: float = float('nan')
     s_px: float = float('nan')  # position along the fiber relative to the reference point, px
     dist_px: float = float('nan')  # distance of the spot from the fiber line, px
+    t_px: float = float('nan')  # distance of the spot from the tip line along the lens axis, px
     saturated: bool = False
     n_px: int = 0               # pixels of the spot above area_level of its peak contrast
 
@@ -382,6 +392,8 @@ def _template_side(gray, fiber, p):
     if side in ('up', 'down'):
         # image 'up' = smaller y
         return 1 if (fiber.normal[1] < 0) == (side == 'up') else -1
+    if side in ('left', 'right'):
+        return 1 if (fiber.normal[0] < 0) == (side == 'left') else -1
     # auto: the template (lens) is on the side with the larger part of the frame
     h, w = gray.shape
     corners = np.array([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], float)
@@ -600,12 +612,106 @@ def find_tips(gray, fiber, params=None):
             y = h - 1 - y
         q = Minv @ np.array([x, y, 1.0])
         tips.append((float(q[0]), float(q[1])))
+    info['coverage'] = cols.size / float(max(1, len(vc)))     # part of the front taken by the template
     info['protrusion_px'] = [float(prot[i]) for i in sorted(peaks)]
     return tips, info
 
 
+def _nominal_fiber_px(sep_px, p):
+    '''Tip line -> focus (a fiber at d = bfl), px, scale from the prongs.'''
+    gap_mm = p['bfl_mm'] - p['prong_offset_mm'] - p['lens_offset_mm']
+    return max(50.0, gap_mm * sep_px / p['prong_sep_mm'])
+
+
+def find_template(gray, params=None):
+    '''Find the prong tips without a fiber. Returns (tips, info).
+
+    ``find_tips`` needs a line in front of the template: it sets the rotation
+    of the frame and the region to search. Here it is the frame edge opposite
+    to the template at first (moved closer if bright objects or a dark area
+    near that edge spoil the background level), then the line parallel to the found tip line
+    through the nominal focus, i.e. where a fiber would be. Nothing that
+    actually lies in the frame near the focus is used.
+
+    The fork holders also look like two prongs, from the opposite edge. With
+    template_side='auto' the template is told from them by its body, which
+    must be seen along most of the frame edge; if only the prongs are in the
+    frame, set template_side to 'up' or 'down'.
+    '''
+    p = dict(DEFAULT_PARAMS, **(params or {}))
+    h, w = gray.shape
+    # template side: a point of the line at a depth f of the frame, direction, side for find_tips
+    lines = dict(up=(lambda f: (w / 2, f * h), (1.0, 0.0), 'up'),
+                 down=(lambda f: (w / 2, (1 - f) * h), (1.0, 0.0), 'down'),
+                 left=(lambda f: (f * w, h / 2), (0.0, 1.0), 'left'),
+                 right=(lambda f: ((1 - f) * w, h / 2), (0.0, 1.0), 'right'))
+    side = p.get('template_side', 'auto')
+    groups = [(side,)] if side in ('up', 'down') else [('up', 'down'), ('left', 'right')]
+    reason = ''
+    for group in groups:
+        best = None
+        for name in group:
+            point, e, tside = lines[name]
+            for depth in (0.98, 0.75, 0.6):
+                line = FiberLine(c=np.array(point(depth), float), e=np.array(e, float))
+                tips, info = find_tips(gray, line, dict(p, template_side=tside))
+                if len(tips) != 2:
+                    reason = reason or info.get('reason', '') or 'only one prong found'
+                    continue
+                t1, t2 = np.array(tips[0]), np.array(tips[1])
+                sep = float(np.linalg.norm(t2 - t1))
+                u = (t2 - t1) / sep
+                # two prongs of one template: far apart, about parallel to the frame edge
+                if sep < 0.3 * abs(np.dot(line.e, (w, h))) or abs(np.dot(u, line.e)) < math.cos(math.radians(25)):
+                    reason = reason or 'protrusions do not look like two prongs'
+                    continue
+                if side == 'auto' and info['coverage'] < 0.8:   # forks: up to 0.6, template: 1.0
+                    reason = reason or 'template body not visible'
+                    continue
+                if best is None or info['coverage'] > best[0]:
+                    best = (info['coverage'], tips, info, line, u, sep)
+                break
+        if best is None:
+            continue
+        _, tips, info, line, u, sep = best
+        mid = (np.array(tips[0]) + np.array(tips[1])) / 2
+        n = np.array([-u[1], u[0]])
+        if np.dot(line.c - mid, n) < 0:
+            n = -n
+        # second pass: frame rotated along the tip line, search region up to the nominal focus
+        c2 = mid + _nominal_fiber_px(sep, p) * n
+        if 0 <= c2[0] <= w - 1 and 0 <= c2[1] <= h - 1:
+            u2 = u if (u[0] > 0 or (u[0] == 0 and u[1] > 0)) else -u
+            nominal = FiberLine(c=c2, e=u2)
+            nside = 'up' if n[1] > 0 else 'down'
+            tips2, info2 = find_tips(gray, nominal, dict(p, template_side=nside))
+            if len(tips2) == 2 and max(np.linalg.norm(np.subtract(a, b))
+                                       for a, b in zip(sorted(tips), sorted(tips2))) < 0.03 * max(h, w):
+                tips, info = tips2, info2
+        return tips, info
+    return [], dict(reason=reason or 'prongs not found')
+
+
 # --------------------------------------------------------------------------
 # measurement
+
+def _toward_focus(shape, mid, axis):
+    '''Direction along +-axis with more of the frame in front of the tips.'''
+    h, w = shape
+    return axis * np.dot(np.array([(w - 1) / 2, (h - 1) / 2]) - np.asarray(mid, float), axis)
+
+
+def _in_front_of_template(fiber, tips, p, max_angle_deg=30.0, min_gap=0.05):
+    '''False for a line that cannot be the fiber: strongly inclined to the
+    tip line, or touching the template (closer than min_gap of the prong
+    separation).'''
+    t1, t2 = np.array(tips[0]), np.array(tips[1])
+    sep = float(np.linalg.norm(t2 - t1))
+    if abs(np.dot((t2 - t1) / sep, fiber.e)) < math.cos(math.radians(max_angle_deg)):
+        return False
+    d1, d2 = fiber.distance(t1), fiber.distance(t2)
+    return d1 * d2 > 0 and min(abs(d1), abs(d2)) > min_gap * sep
+
 
 def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
     '''Full measurement of one frame.
@@ -619,12 +725,14 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
     p = dict(DEFAULT_PARAMS, **(params or {}))
     gray = to_gray(gray)
     res = MeasureResult()
+    tips, info = find_template(gray, p)
     fiber = find_fiber(gray, p, hint)
-    if fiber is None:
-        res.reason = 'fiber not found'
-        return res
+    if len(tips) != 2 and fiber is not None:
+        # e.g. one prong visible, or a strongly rotated camera
+        tips, info = find_tips(gray, fiber, p)
+    if fiber is not None and len(tips) == 2 and not _in_front_of_template(fiber, tips, p):
+        fiber = None        # an edge of the template or of some object
     res.fiber = fiber
-    tips, info = find_tips(gray, fiber, p)
     res.tips = tips
     if info.get('near_edge'):
         res.warnings.append('prong at the frame edge: move the microscope so both prongs are fully visible')
@@ -634,17 +742,31 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
         mid = (t1 + t2) / 2
         u = (t2 - t1) / sep
         axis = np.array([-u[1], u[0]])
-        if np.dot(axis, fiber.normal) * fiber.distance(mid) > 0:
-            axis = -axis                     # point from the template toward the fiber
+        # point from the template toward the fiber
+        if fiber is not None:
+            if np.dot(axis, fiber.normal) * fiber.distance(mid) > 0:
+                axis = -axis
+        elif np.dot(axis, _toward_focus(gray.shape, mid, axis)) < 0:
+            axis = -axis
         res.k_tips = p['prong_sep_mm'] / sep
-        res.fiber_vs_lens_deg = math.degrees(math.atan2(u[0] * fiber.e[1] - u[1] * fiber.e[0], np.dot(u, fiber.e)))
+        if fiber is not None:
+            res.fiber_vs_lens_deg = math.degrees(math.atan2(u[0] * fiber.e[1] - u[1] * fiber.e[0], np.dot(u, fiber.e)))
     elif len(tips) == 1 and axis_hint is not None:
         mid, axis = np.asarray(axis_hint[0], float), np.asarray(axis_hint[1], float)
         res.warnings.append('one prong visible: lens axis taken from an earlier frame')
     else:
-        res.reason = 'prong tips not found' + (': ' + info.get('reason', '') if info.get('reason') else '')
+        res.reason = ('fiber not found; ' if fiber is None else '') + 'prong tips not found' + (': ' + info.get('reason', '') if info.get('reason') else '')
         return res
     res.mid, res.axis = mid, axis
+    if fiber is None:
+        # template only: lens axis and scale, no distance to a fiber
+        manual = p.get('manual_scale_mm_per_px')
+        if manual and (p['scale_source'] == 'manual' or not np.isfinite(res.k_tips)):
+            res.k_mm_per_px = float(manual)
+        else:
+            res.k_mm_per_px = res.k_tips
+        res.reason = 'fiber not found'
+        return res
 
     # intersection of the lens axis with the fiber line
     def cross_with(line):
@@ -713,7 +835,7 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
 # glow
 
 def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=250, min_contrast=15,
-                area_level=0.5, area_half_px=60):
+                area_level=0.5, area_half_px=60, template=None):
     '''Brightness of the glowing spot on the fiber (lighting off, laser on).
 
     The brightest spot is searched in the whole frame (lightly smoothed, so a
@@ -725,6 +847,9 @@ def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=
     spot position along the fiber relative to *ref_point*. n_px is the size
     of the spot: pixels of the connected region around the peak that are
     above area_level of the peak contrast (0.5: area at half maximum).
+    *template* = (mid, axis) of the lens from a lit frame: t_px is then the
+    distance of the spot from the tip line along the lens axis, and without
+    a fiber s_px is its distance from the lens axis (+ to the right).
     '''
     gray = to_gray(gray)
     h, w = gray.shape
@@ -759,6 +884,15 @@ def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=
         out.s_px = float(np.dot(np.array([out.x, out.y]) - np.asarray(ref_point, float), fiber.e))
     if fiber is not None:
         out.dist_px = float(abs((out.x - fiber.c[0]) * fiber.normal[0] + (out.y - fiber.c[1]) * fiber.normal[1]))
+    if template is not None:
+        mid, axis = np.asarray(template[0], float), np.asarray(template[1], float)
+        v = np.array([out.x, out.y]) - mid
+        out.t_px = float(np.dot(v, axis))
+        if fiber is None:
+            across = np.array([-axis[1], axis[0]])
+            if across[0] < 0 or (across[0] == 0 and across[1] < 0):
+                across = -across
+            out.s_px = float(np.dot(v, across))
     out.saturated = out.peak >= sat_level
     out.ok = out.peak - bg >= min_contrast
     if not out.ok:
@@ -840,6 +974,11 @@ def draw_overlay(frame, res=None, glow=None, tol_ok=None):
             colour = (0, 200, 0) if tol_ok else ((0, 0, 255) if tol_ok is False else (0, 200, 255))
             cv2.line(img, tuple(int(v) for v in res.mid), tuple(int(v) for v in res.cross), colour, th)
             cv2.circle(img, tuple(int(v) for v in res.cross), 6 * th, colour, th)
+        elif res.mid is not None and res.axis is not None:
+            # no fiber: the lens axis up to the frame edge
+            t1 = _line_extent(res.mid, res.axis, (h, w))[1]
+            cv2.line(img, tuple(int(v) for v in res.mid),
+                     tuple(int(v) for v in res.mid + t1 * res.axis), (0, 200, 255), th)
     if glow is not None and glow.ok:
         cv2.circle(img, (int(glow.x), int(glow.y)), 10 * th, (0, 0, 255) if glow.saturated else (255, 0, 255), th)
     return img

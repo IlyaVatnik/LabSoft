@@ -46,6 +46,10 @@ The program to make impulses.
   glow and the check during burning still measure). Template geometry is set in `focus_config.json`
   → `params`: `prong_sep_mm` (distance between the prong tips) and `prong_offset_mm` (tips from the
   flat face of the mount); any pointed prongs of any size work, both tips must be in the frame.
+  The template is found without a fiber, so the focus can be adjusted on any small heated object:
+  first a lit frame with the template, then *Свечение* shows the spot position relative to the
+  lens axis and its distance d from the lens. If the template body is out of the frame, set
+  `template_side` to `up` or `down` (otherwise it could be confused with the fork holders).
   *Настройки камеры…*: one window with the camera exposure and gain (live values of the driver,
   changed at once), *Автоматическая экспозиция*, *Всё автоматически* (exposure, white balance, focus),
   smoothing of the glow reading (`glow_avg_s`) and the driver's own dialog for the rest. The program

@@ -665,7 +665,11 @@ class FocusController:
         if not res.ok:
             m.focusDeltaLabel.setText('—')
             m.focusDeltaLabel.setStyleSheet('color: gray;')
-            m.focusAbsLabel.setText('Нет измерения: ' + res.reason)
+            if res.template_ok:
+                m.focusAbsLabel.setText('Шаблон найден, волокна в кадре нет: измеряется только свечение')
+                self._update_scale_label(res)
+            else:
+                m.focusAbsLabel.setText('Нет измерения: ' + res.reason)
             return
         tol = self.session.tol_mm
         um = delta * 1000.0
@@ -686,9 +690,10 @@ class FocusController:
         src = cfg['params'].get('scale_source', 'tips')
         names = {'tips': 'по выступам', 'lens_shift': 'по сдвигу линзы', 'fiber': 'по волокну',
                  'manual': 'вручную'}
-        if res is not None and res.ok:
-            text = 'k = %.2f мкм/px (%s); волокно к плоскости линзы %.1f°' % (
-                res.k_mm_per_px * 1000, names.get(src, src), res.fiber_vs_lens_deg)
+        if res is not None and res.template_ok:
+            text = 'k = %.2f мкм/px (%s)' % (res.k_mm_per_px * 1000, names.get(src, src))
+            if res.ok:
+                text += '; волокно к плоскости линзы %.1f°' % res.fiber_vs_lens_deg
             if res.warnings:
                 text += '; ' + '; '.join(res.warnings)
         else:
@@ -706,6 +711,8 @@ class FocusController:
             txt += ' — пятна нет'
         if np.isfinite(st.s_mm):
             txt += ', пятно %+.2f мм от оси линзы' % st.s_mm
+        if np.isfinite(st.d_mm):
+            txt += ', d пятна = %.2f мм' % st.d_mm
         if st.saturated:
             txt += ' — ПЕРЕСВЕТ: уменьшите экспозицию или мощность'
         self.m.focusGlowLabel.setText(txt)
@@ -863,8 +870,8 @@ class FocusController:
     def toggle_glow(self, on):
         m = self.m
         if on:
-            if self.session.last is None or not self.session.last.ok:
-                m.logText('Свечение: нет измерения с подсветкой — G считается, '
+            if self.session.last_template is None:
+                m.logText('Свечение: шаблон не найден на кадре с подсветкой — G считается, '
                           'но положение пятна относительно оси линзы не будет известно')
             if m.focusAlignButton.isChecked():
                 m.focusAlignButton.setChecked(False)
