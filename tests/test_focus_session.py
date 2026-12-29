@@ -372,3 +372,106 @@ def test_lit_frame_does_not_replace_spot(name):
     s.glow_update(cv2.imread(os.path.join(DATA, name)))
     s.glow_update(np.full((1024, 1280), 5, np.float32))
     assert s.glow.spot == spot
+
+
+def _fix_off_axis(lit, s, side_px=60, t_off=0.0):
+    '''Glow at side_px across the lens axis, t_off px beyond the fiber line.'''
+    full, _ = s.measure(lit)
+    e = full.fiber.e if full.fiber.e[0] > 0 else -full.fiber.e
+    xy = full.cross + side_px * e + t_off * full.axis
+    s.glow_start()
+    s.glow_update(_spot_frame(lit.shape, xy))
+    s.glow_fix(full)
+    return full, xy
+
+
+def test_focus_area_off_axis(lit):
+    '''The glowing area itself is the focus, not its distance along the axis.'''
+    s = FocusSession(config=load_config(None))
+    full, xy = _fix_off_axis(lit, s)
+    assert abs(s.cfg['focus_spot']['s_px']) > 50
+    assert np.hypot(*np.subtract(s.focus_spot_px(full)[:2], xy)) < 1.0
+    res, delta = s.measure(lit)
+    assert abs(delta) < 0.03 and s.in_spot(res)
+    ok, text = s.check(res, delta)
+    assert ok and 'волокно в зоне' in text
+
+
+def test_focus_area_miss_and_sign(lit):
+    s = FocusSession(config=load_config(None))
+    full, _ = _fix_off_axis(lit, s, t_off=-20)       # the area is nearer to the lens than the fiber
+    res, delta = s.measure(lit)
+    assert delta == pytest.approx(20 * full.k_mm_per_px, abs=0.03)
+    assert s.in_spot(res) is False
+    assert not s.check(res, delta)[0]
+
+
+def test_focus_area_tilted_fiber(lit):
+    '''A fiber through the area but tilted: delta = 0 at the area although the
+    distance along the lens axis differs from d0.'''
+    s = FocusSession(config=load_config(None))
+    full, xy = _fix_off_axis(lit, s, side_px=100)
+    off = []
+    for a in (np.radians(3), np.radians(-3)):
+        res = _tilted(full, xy, a)
+        s._measure_at_spot(res)
+        assert abs(s.delta(res)) < 0.03 and s.in_spot(res)
+        t_axis = -res.fiber.distance(res.mid) / np.dot(res.axis, res.fiber.normal)
+        off.append(abs(t_axis - s.cfg['focus_spot']['t_px']))
+    assert max(off) > 4
+
+
+def _tilted(full, xy, angle):
+    import copy
+    res = copy.deepcopy(full)
+    e = full.fiber.e
+    c, q = np.cos(angle), np.sin(angle)
+    res.fiber.e = np.array([c * e[0] - q * e[1], q * e[0] + c * e[1]])
+    res.fiber.c = np.asarray(xy, float)
+    return res
+
+
+def test_focus_area_follows_camera(lit):
+    '''The whole picture shifted and scaled: delta stays, the area moves along.'''
+    s = FocusSession(config=load_config(None))
+    full, xy = _fix_off_axis(lit, s)
+    M = np.float32([[0.97, 0, 25], [0, 0.97, 18]])
+    b = cv2.warpAffine(lit, M, (lit.shape[1], lit.shape[0]), borderMode=cv2.BORDER_REPLICATE)
+    s.reset_scale()
+    res, delta = s.measure(b)
+    assert res.ok and abs(delta) < 0.06
+    assert np.hypot(*np.subtract(s.focus_spot_px(res)[:2], M @ np.array([*xy, 1]))) < 3
+
+
+def test_focus_area_scan_saved_and_dropped(lit, tmp_path):
+    path = str(tmp_path / 'focus_config.json')
+    s = FocusSession(config=load_config(None), config_path=path)
+    _fix_off_axis(lit, s)
+    assert load_config(path)['focus_spot'] == s.cfg['focus_spot']      # survives a restart
+    out = s.run_scan([0, 1, 2, 3], lambda x: None, lambda n: lit, sleep=lambda t: None)
+    assert out['n_total'] == 4 and all(abs(p.delta_mm) < 0.03 for p in s.scan_points)
+    text = open(s.save_scan(str(tmp_path), 't')[0], encoding='utf-8').read()
+    assert 'focus_spot_s_mm' in text
+    res, _ = s.measure(lit)
+    s.fix_focus(res)                      # a focus by geometry replaces the area
+    assert s.cfg['focus_spot'] is None and s.in_spot(res) is None and abs(s.measure(lit)[1]) < 0.01
+
+
+def test_focus_area_with_search_rectangles(lit):
+    '''Fixed on an object with "no fiber" and both rectangles; the fiber is
+    brought in afterwards.'''
+    s = FocusSession(config=load_config(None))
+    full, _ = s.measure(lit)
+    (xa, ya), (xb, yb) = full.tips
+    x, y = full.cross
+    assert s.set_area('template_area', (min(xa, xb) - 90, min(ya, yb) - 120, max(xa, xb) + 90, max(ya, yb) + 90), lit.shape)
+    assert s.set_area('glow_area', (x - 150, y - 80, x + 150, y + 80), lit.shape)
+    s.cfg['no_fiber'] = True
+    res, _ = s.measure(lit)
+    assert res.template_ok and not res.ok
+    s.glow_start()
+    s.glow_update(_spot_frame(lit.shape, full.cross + 60 * full.fiber.e))
+    s.glow_fix(res)
+    s.cfg['no_fiber'] = False
+    res, delta = s.measure(lit)
+    assert res.ok and s.in_spot(res) and abs(delta) < 0.05

@@ -855,7 +855,7 @@ class Ui_MainWindow(object):
         self.focusSaveButton.setText(_translate("MainWindow", "Сохранить"))
         self.focusGlowButton.setToolTip(_translate("MainWindow", "Подсветка выключена, лазер включён: максимизировать G"))
         self.focusGlowButton.setText(_translate("MainWindow", "Свечение"))
-        self.fixGlowFocusButton.setToolTip(_translate("MainWindow", "После включения подсветки: d0 = текущее расстояние"))
+        self.fixGlowFocusButton.setToolTip(_translate("MainWindow", "Запомнить место свечения на кадре (относительно шаблона) как фокус; δ волокна считается от него"))
         self.fixGlowFocusButton.setText(_translate("MainWindow", "Фокус по свечению"))
         self.focusFullFrameButton.setToolTip(_translate("MainWindow", "Отдельное окно с кадром (размер окна можно менять)"))
         self.focusFullFrameButton.setText(_translate("MainWindow", "Полный кадр"))

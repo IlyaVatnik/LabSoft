@@ -716,7 +716,10 @@ class FocusController:
         tol_ok = None if not np.isfinite(delta) else abs(delta) <= self.session.tol_mm
         g = glow[1] if glow else None
         c = self.session.cfg
-        over = GM.draw_overlay(img, res, g, tol_ok, c.get('template_area'), c.get('glow_area'))
+        # the focus area fixed by the glow: also in the glow mode, to compare the spot with it
+        spot = self.session.focus_spot_px(res) if res is not None else \
+            (self.session.focus_spot_px() if glow is not None else None)
+        over = GM.draw_overlay(img, res, g, tol_ok, c.get('template_area'), c.get('glow_area'), spot)
         self._show(self.m.focusPreviewView, over)
         if self._full_view is not None and self._full_view.isVisible():
             self._show(self._full_view, over)
@@ -787,11 +790,19 @@ class FocusController:
         else:
             colour = 'red'
             hint = 'линзу к волокну' if delta > 0 else 'линзу от волокна'
+        hit = self.session.in_spot(res)
+        if hit is not None:
+            hint = ('в зоне фокуса, ' if hit else 'мимо зоны фокуса, ') + hint
+            if hit and colour == 'red':
+                colour = '#d06000'
         m.focusDeltaLabel.setText('δ = %+.0f мкм  (%s)' % (um, hint))
         m.focusDeltaLabel.setStyleSheet('color: %s; font-weight: bold;' % colour)
         f = float(self.session.cfg['params']['bfl_mm'])
-        m.focusAbsLabel.setText('d = %.3f мм, d − f = %+.0f мкм, d0 = %.3f мм'
-                                % (res.d_mm, (res.d_mm - f) * 1000, self.session.d0))
+        text = 'd = %.3f мм, d − f = %+.0f мкм, d0 = %.3f мм' % (res.d_mm, (res.d_mm - f) * 1000, self.session.d0)
+        sp = self.session.cfg.get('focus_spot')
+        if sp:
+            text += '; δ — от зоны фокуса (%+.2f мм от оси линзы)' % (sp['s_px'] * sp['k_mm_per_px'])
+        m.focusAbsLabel.setText(text)
         self._update_scale_label(res)
 
     def _update_scale_label(self, res=None):
@@ -1028,8 +1039,9 @@ class FocusController:
                 m.logWarningText('Фокус по свечению: ' + str(exc))
                 return
             info = self.session.glow_fix_info
-            text = 'Фокус по свечению зафиксирован: d0 = %.3f мм, поправка к номиналу %+.0f мкм, ' \
-                   'точка %+.2f мм от оси линзы' % (d0, corr * 1000, info['s_mm'])
+            text = 'Зона фокуса — место свечения: %+.2f мм от оси линзы, %.3f мм от линзы (к номиналу %+.0f мкм), ' \
+                   'радиус %.0f мкм. Волокно теперь проверяется на попадание в неё' \
+                   % (info['s_mm'], d0, corr * 1000, info['r_mm'] * 1000)
             g = self.session.cfg.get('glow_G')
             if g is not None:
                 text += '; G = %.0f (макс. %.0f)' % (g, self.session.cfg.get('glow_G_max', g))
@@ -1038,12 +1050,11 @@ class FocusController:
             m.logText(text)
             if not info['template_now']:
                 m.logWarningText('Шаблон сейчас не виден, взят из кадра %s. Если после этого двигали линзу '
-                                 'или микроскоп, d0 неверен: включите подсветку и зафиксируйте ещё раз'
+                                 'или микроскоп, зона фокуса неверна: включите подсветку и зафиксируйте ещё раз'
                                  % self._clock(info['template_time']))
-            if np.isfinite(info['d_fiber_mm']) and abs(info['d_fiber_mm'] - d0) > self.session.tol_mm:
+            if np.isfinite(info.get('delta_mm', float('nan'))) and abs(info['delta_mm']) > self.session.tol_mm:
                 m.logWarningText('Волокно на кадре с подсветкой не там, где была светящаяся точка: '
-                                 'd волокна %.3f мм, разница %+.0f мкм'
-                                 % (info['d_fiber_mm'], (info['d_fiber_mm'] - d0) * 1000))
+                                 'δ = %+.0f мкм' % (info['delta_mm'] * 1000))
         self._in_background(self._measure_avg, done)
 
     # ------------------------------------------------------------------

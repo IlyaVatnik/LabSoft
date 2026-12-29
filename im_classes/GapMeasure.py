@@ -96,6 +96,7 @@ class MeasureResult:
     axis: np.ndarray = None                         # unit vector from mid toward the fiber
     cross: np.ndarray = None                        # lens axis ∩ fiber line, px
     t_px: float = float('nan')                      # |mid -> cross|, px
+    t_spot_px: float = float('nan')                 # tip line -> fiber along the axis at the focus spot, px
     k_mm_per_px: float = float('nan')               # scale used
     k_tips: float = float('nan')                    # scale from the prong separation
     k_fiber: float = float('nan')                   # scale from the apparent fiber width
@@ -1080,9 +1081,10 @@ def scan_summary(xs, deltas, tol_mm):
 # --------------------------------------------------------------------------
 # overlay
 
-def draw_overlay(frame, res=None, glow=None, tol_ok=None, template_roi=None, glow_roi=None):
+def draw_overlay(frame, res=None, glow=None, tol_ok=None, template_roi=None, glow_roi=None, spot=None):
     '''Return a BGR copy of *frame* with the detected geometry and the search
-    rectangles (template: light blue, glow: green) drawn on it.'''
+    rectangles (template: light blue, glow: green) drawn on it. *spot* =
+    (x, y, r) in px: the focus area remembered from the glow.'''
     img = np.asarray(frame)
     if img.ndim == 2:
         img = cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
@@ -1112,6 +1114,13 @@ def draw_overlay(frame, res=None, glow=None, tol_ok=None, template_roi=None, glo
             t1 = _line_extent(res.mid, res.axis, (h, w))[1]
             cv2.line(img, tuple(int(v) for v in res.mid),
                      tuple(int(v) for v in res.mid + t1 * res.axis), (0, 200, 255), th)
+    if spot is not None:
+        colour = (0, 200, 0) if tol_ok else ((0, 0, 255) if tol_ok is False else (0, 165, 255))
+        c, r = (int(round(spot[0])), int(round(spot[1]))), int(round(max(spot[2], 3 * th)))
+        cv2.circle(img, c, r, colour, th)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):     # ticks outside, so that the fiber is not hidden
+            cv2.line(img, (c[0] + dx * (r + 4 * th), c[1] + dy * (r + 4 * th)),
+                     (c[0] + dx * (r + 14 * th), c[1] + dy * (r + 14 * th)), colour, th)
     if glow is not None and glow.ok:
         cv2.circle(img, (int(glow.x), int(glow.y)), 10 * th, (0, 0, 255) if glow.saturated else (255, 0, 255), th)
     return img

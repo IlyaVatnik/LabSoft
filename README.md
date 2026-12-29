@@ -41,8 +41,11 @@ The program to make impulses.
   *ТЗ модуль контроля зазора линза–волокно для ImpulseMaker.md*. In short:
   1. *Подключить* the camera (index −1 replays frames from `saves/microscope/` for testing).
   2. *Свечение*: microscope lighting off, laser on at the test point — maximize G with the
-     periscope and the lens; then *Фокус по свечению* sets d0 = distance from the lens to the
-     glowing spot seen in the dark. The template is taken from the current frame, or, if it is not
+     periscope and the lens; then *Фокус по свечению* remembers the glowing area
+     itself as the focus, wherever it is relative to the lens axis (the beam may be tilted or off
+     centre). It is bound to the template, so it follows the lens and the camera. After that δ is the
+     distance from this area to the fiber, and the area is drawn in the frame: green — the fiber is
+     within the tolerance, red — not. Repeat it after moving the periscope. The template is taken from the current frame, or, if it is not
      visible, from the last frame where it was: after moving the lens switch the lighting on first.
   3. *Прогон* drives the stage from *Start* to *Stop* of the anneal fields with the given step and
      shows δ(x), the lens shift to recommend and the fiber tilt. *Сохранить* writes CSV + PNG.

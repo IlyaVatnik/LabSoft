@@ -4,7 +4,8 @@ FocusSession keeps the configuration, the reference geometry and the focus
 reference d0, and implements:
 
 * measurement of one (averaged) frame with tracking hints;
-* fixing the focus (d0) by geometry or after the glow procedure;
+* fixing the focus: by geometry (distance d0 along the lens axis) or by the
+  glow (the glowing area itself, wherever it is relative to the lens axis);
 * calibration of the scale by a 5 mm lens shift;
 * the scan along the fiber with a summary;
 * glow tracking (lighting off, laser on);
@@ -37,6 +38,7 @@ DEFAULT_CONFIG = dict(
     template_jump_um=30.0,
     d0_mm=None,              # focus reference; None -> bfl_mm
     beam_point=None,         # (x, y) where the beam hits the fiber (from glow)
+    focus_spot=None,         # focus area from the glow, relative to the template (see glow_fix)
     k_lens_shift=None,       # mm/px from the 5 mm lens shift calibration
     lens_shift_mm=5.0,
     cv_enabled=True,         # image processing in the live preview
@@ -117,6 +119,7 @@ class ScanPoint:
     t: float = 0.0
     note: str = ''
     t_px: float = float('nan')       # lens centre -> fiber, px
+    t_spot_px: float = float('nan')  # the same at the focus spot (parallel to the lens axis), px
     k_tips: float = float('nan')     # scale of this frame from the prong tips, mm/px
     k_mm_per_px: float = float('nan')  # scale used
     tips: tuple = ()
@@ -194,7 +197,7 @@ class FocusSession:
     def measure(self, gray, use_beam_point=True):
         '''Measure one frame; returns (result, delta_mm).'''
         hint = self.last.fiber if self.last is not None else None
-        bp = self.cfg.get('beam_point') if use_beam_point else None
+        bp = self._beam_point() if use_beam_point else None
         res = GM.measure(gray, self.params, hint=hint, beam_point=bp, axis_hint=self.axis_hint)
         self.last_frame = gray
         if res.template_ok:
@@ -206,8 +209,61 @@ class FocusSession:
                 self.axis_hint = (res.mid.copy(), res.axis.copy())
         if res.ok:
             self.last = res
+            self._measure_at_spot(res)
             return res, self.delta(res)
         return res, float('nan')
+
+    # -- focus area from the glow ------------------------------------------
+
+    @staticmethod
+    def _across(tmpl):
+        '''Unit vector across the lens axis (+ to the right in the frame).'''
+        a = np.array([-tmpl.axis[1], tmpl.axis[0]])
+        return -a if a[0] < 0 else a
+
+    def _spot_scale(self, k):
+        '''Factor for the stored pixel coordinates of the spot at the scale k.
+        Within scale_jump_rel the camera has not moved and pixels are used as
+        they are: noise of the scale does not move the spot.'''
+        k0 = float(self.cfg['focus_spot']['k_mm_per_px'])
+        if not np.isfinite(k) or abs(k - k0) <= float(self.cfg.get('scale_jump_rel', 0.005)) * k0:
+            return 1.0
+        return k0 / k
+
+    def focus_spot_px(self, tmpl=None):
+        '''(x, y, r) of the focus area in the frame where the template is *tmpl*
+        (default: the last one seen), or None. The area is bound to the
+        template: it follows the lens and stays right if the camera moves.'''
+        sp = self.cfg.get('focus_spot')
+        tmpl = tmpl if tmpl is not None else self.last_template
+        if not sp or tmpl is None or not tmpl.template_ok:
+            return None
+        m = self._spot_scale(tmpl.k_mm_per_px)
+        q = tmpl.mid + m * (sp['t_px'] * tmpl.axis + sp['s_px'] * self._across(tmpl))
+        return float(q[0]), float(q[1]), float(sp['r_px'] * m)
+
+    def _beam_point(self):
+        if self.cfg.get('focus_spot'):
+            sp = self.focus_spot_px()
+            return None if sp is None else sp[:2]
+        return self.cfg.get('beam_point')
+
+    def _measure_at_spot(self, res):
+        '''res.t_spot_px: from the tip line to the fiber, parallel to the lens
+        axis but through the focus area (not through the lens centre).'''
+        sp = self.focus_spot_px(res)
+        if sp is None:
+            return
+        den = float(np.dot(res.axis, res.fiber.normal))
+        if abs(den) > 1e-9:
+            q = np.array(sp[:2])
+            res.t_spot_px = float(np.dot(q - res.mid, res.axis)) - res.fiber.distance(q) / den
+
+    def in_spot(self, res):
+        '''True/False: the fiber line passes through the focus area; None: no
+        area is fixed or there is no measurement.'''
+        sp = self.focus_spot_px(res) if res is not None and res.ok else None
+        return None if sp is None else abs(res.fiber.distance(sp[:2])) <= sp[2]
 
     def _smooth_scale(self, res):
         '''Use the median scale of recent frames instead of this frame's one.
@@ -247,11 +303,16 @@ class FocusSession:
         self._k_jumps = 0
 
     def delta(self, res):
-        '''delta = d - d0. When d0 was fixed with the same camera position
+        '''With a focus area fixed by the glow: distance from the area to the
+        fiber, parallel to the lens axis (+ the fiber is too far from the lens).
+        Otherwise delta = d - d0. When d0 was fixed with the same camera position
         (scale within scale_jump_rel), it is computed as (t - t0) * k: an
         error of the scale at the moment of fixing then does not shift delta.'''
         t0, k0 = self.cfg.get('d0_t_px'), self.cfg.get('d0_k_mm_per_px')
         k = res.k_mm_per_px
+        sp, t_spot = self.cfg.get('focus_spot'), getattr(res, 't_spot_px', float('nan'))
+        if sp and np.isfinite(t_spot) and np.isfinite(k):
+            return (t_spot - float(sp['t_px']) * self._spot_scale(k)) * k
         if t0 is not None and k0 and np.isfinite(k) and np.isfinite(res.t_px) \
                 and abs(k - k0) <= float(self.cfg.get('scale_jump_rel', 0.005)) * k0:
             return (res.t_px - float(t0)) * k
@@ -292,6 +353,7 @@ class FocusSession:
     def _clear_glow_record(self):
         for key in ('glow_G', 'glow_G_max', 'glow_saturated', 'glow_time', 'glow_N', 'glow_N_min'):
             self.cfg.pop(key, None)
+        self.cfg['focus_spot'] = None
 
     # -- scale calibration by a known lens shift -------------------------
 
@@ -363,6 +425,7 @@ class FocusSession:
                 pt.d_mm, pt.delta_mm = res.d_mm, delta
                 pt.resid_px, pt.n_valid = res.fiber.resid_px, res.fiber.n_valid
                 pt.t_px, pt.k_tips, pt.k_mm_per_px = res.t_px, res.k_tips, res.k_mm_per_px
+                pt.t_spot_px = res.t_spot_px
                 pt.tips = tuple(tuple(map(float, q)) for q in res.tips)
                 if ref_mid is None:
                     ref_mid = res.mid.copy()
@@ -406,7 +469,8 @@ class FocusSession:
         for p in good:
             p.d_mm += p.t_px * (k - p.k_mm_per_px)
             p.k_mm_per_px = k
-            fake = type('R', (), dict(k_mm_per_px=k, t_px=p.t_px, d_mm=p.d_mm))()
+            fake = type('R', (), dict(k_mm_per_px=k, t_px=p.t_px, d_mm=p.d_mm,
+                                        t_spot_px=p.t_spot_px))()
             p.delta_mm = self.delta(fake)
 
     def _keep_worst(self, x, gray, err, keep=1):
@@ -437,7 +501,11 @@ class FocusSession:
                     w.writerow([k, v])
                 w.writerow(['d0_mm', self.d0])
                 w.writerow(['tol_um', '%g' % float(self.cfg['tol_um'])])
-                # focus by glow, if d0 was fixed that way
+                # focus by glow, if it was fixed that way: delta is counted from this area
+                sp = self.cfg.get('focus_spot')
+                if sp:
+                    w.writerow(['focus_spot_s_mm', '%.3f' % (sp['s_px'] * sp['k_mm_per_px'])])
+                    w.writerow(['focus_spot_r_mm', '%.3f' % (sp['r_px'] * sp['k_mm_per_px'])])
                 if self.cfg.get('glow_G') is not None:
                     w.writerow(['glow_G', '%.0f' % self.cfg['glow_G']])
                     w.writerow(['glow_G_max', '%.0f' % self.cfg.get('glow_G_max', float('nan'))])
@@ -451,8 +519,8 @@ class FocusSession:
         if self.scan_frames:
             import cv2
             x, (err, gray) = next(iter(self.scan_frames.items()))
-            res = GM.measure(gray, self.params, beam_point=self.cfg.get('beam_point'))
-            img = GM.draw_overlay(gray, res, tol_ok=err <= self.tol_mm)
+            res = GM.measure(gray, self.params, beam_point=self._beam_point())
+            img = GM.draw_overlay(gray, res, tol_ok=err <= self.tol_mm, spot=self.focus_spot_px(res))
             png = os.path.join(folder, 'focus_scan_%s_worst_x%.3f.png' % (stamp, x))
             cv2.imwrite(png, img)
             paths.append(png)
@@ -579,15 +647,17 @@ class FocusSession:
         '''(t_px, s_px, d_mm) of an image point relative to the lens: t along
         the lens axis from the tip line, s across it (+ to the right).'''
         v = np.asarray(spot, float) - tmpl.mid
-        across = np.array([-tmpl.axis[1], tmpl.axis[0]])
-        if across[0] < 0:
-            across = -across
+        across = self._across(tmpl)
         t = float(np.dot(v, tmpl.axis))
         p = self.cfg['params']
         return t, float(np.dot(v, across)), t * tmpl.k_mm_per_px + p['prong_offset_mm'] + p['lens_offset_mm']
 
     def glow_fix(self, res=None):
-        '''d0 = distance from the lens to the glowing spot seen in the dark.
+        '''The focus is the glowing area seen in the dark, where it is in the
+        frame: it need not lie on the lens axis (the beam may come tilted or
+        off centre). It is stored in ``focus_spot`` relative to the template:
+        t_px along the lens axis, s_px across, r_px radius (of the area N).
+        d0 is its distance from the lens, for information.
 
         The spot comes from the glow mode, the lens (axis, scale) from the
         template: in *res*, a frame taken now, if the template is visible in
@@ -614,6 +684,13 @@ class FocusSession:
             self.glow_stop()
             fin = self._glow_final
         self._clear_glow_record()
+        n = fin['N'] if fin is not None and np.isfinite(fin.get('N', float('nan'))) else 0.0
+        r_px = max(3.0, math.sqrt(n / math.pi))
+        self.cfg['focus_spot'] = dict(t_px=t_px, s_px=s_px, r_px=r_px, k_mm_per_px=float(tmpl.k_mm_per_px))
+        self.glow_fix_info['r_mm'] = r_px * tmpl.k_mm_per_px
+        if current and res.ok:
+            self._measure_at_spot(res)
+            self.glow_fix_info.update(fiber_in_spot=self.in_spot(res), delta_mm=self.delta(res))
         if fin is not None:
             self.cfg.update(glow_G=fin['G'], glow_G_max=fin['G_max'],
                             glow_saturated=fin['saturated'], glow_time=fin['time'])
@@ -630,4 +707,8 @@ class FocusSession:
         if res is None or not res.ok:
             return False, 'фокус не измерен: ' + (res.reason if res is not None else 'нет кадра')
         ok = abs(delta) <= self.tol_mm
-        return ok, 'δ = %+.0f мкм' % (delta * 1000)
+        text = 'δ = %+.0f мкм' % (delta * 1000)
+        hit = self.in_spot(res)
+        if hit is not None:
+            text += ', волокно %s зоны фокуса' % 'вне' if not hit else ', волокно в зоне фокуса'
+        return ok, text

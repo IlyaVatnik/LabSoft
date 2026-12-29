@@ -1437,7 +1437,7 @@ p, li { white-space: pre-wrap; }
         <item row="3" column="1">
          <widget class="QPushButton" name="fixGlowFocusButton">
           <property name="toolTip">
-           <string>После включения подсветки: d0 = текущее расстояние</string>
+           <string>Запомнить место свечения на кадре (относительно шаблона) как фокус; δ волокна считается от него</string>
           </property>
           <property name="text">
            <string>Фокус по свечению</string>
