@@ -871,8 +871,10 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
 
         numLines = int(f.readline())
         shotsArray = np.zeros((numLines, 2))
-        f.readline()
-        f.readline()
+        f.readline()    # burning parameters
+        # processing type, then the anneal line; old files have no processing type
+        if f.readline().strip() in ('Point by point', 'Slice by slice'):
+            f.readline()
         for i in range(0, numLines):
             line = f.readline().split()
             shotsArray[i, 0] = float(line[0])
@@ -952,12 +954,12 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
 
             ERVarray = np.loadtxt(self.inputERVEdit.text())[:, :2]
 
-            self.x0Slider.setMinimum(ERVarray[0, 0])
-            self.x0Box.setMinimum(ERVarray[0, 0])
+            self.x0Slider.setMinimum(int(ERVarray[0, 0]))
+            self.x0Box.setMinimum(int(ERVarray[0, 0]))
             self.x0Slider.setMaximum(int(ERVarray[-1, 0]))
             self.x0Box.setMaximum(int(ERVarray[-1, 0]))
 
-            self.x0Slider.setValue(ERVarray[0, 0] + 60/2.5)
+            self.x0Slider.setValue(int(ERVarray[0, 0] + 60/2.5))
 
             self.zeroLevelBox.setMinimum(np.nanmin(ERVarray[:, 1]))
             self.zeroLevelBox.setMaximum(np.nanmax(ERVarray[:, 1]))
