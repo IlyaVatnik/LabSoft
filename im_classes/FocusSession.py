@@ -40,6 +40,9 @@ DEFAULT_CONFIG = dict(
     k_lens_shift=None,       # mm/px from the 5 mm lens shift calibration
     lens_shift_mm=5.0,
     cv_enabled=True,         # image processing in the live preview
+    template_area=None,      # (x0, y0, x1, y1), px: search for the template only there
+    glow_area=None,          # (x0, y0, x1, y1), px: search for the glowing spot only there
+    no_fiber=False,          # no fiber in the frame (focus on small objects): it is not searched for
     glow_avg_s=1.0,          # glow: G is the median over the last glow_avg_s seconds of frames
     glow_area_level=0.3,     # glow: spot size N = pixels above this fraction of the peak contrast
     scale_avg_n=30,          # scale from the prong tips: median of the last N frames (0 = per frame)
@@ -133,6 +136,9 @@ class GlowState:
     n_avg: int = 0                   # frames in the median
     N: float = 0.0                   # spot size, px (median), see glow_metric n_px
     N_min: float = float('inf')
+    ref_level: float = None          # frame brightness outside the glow area at the (re)start
+    low_level: float = None          # and its minimum since then
+    recent_from: int = 0             # history before this index was taken with the lighting on
 
 
 class FocusSession:
@@ -159,6 +165,9 @@ class FocusSession:
     @property
     def params(self):
         p = dict(self.cfg['params'])
+        p['no_fiber'] = bool(self.cfg.get('no_fiber'))
+        if self.cfg.get('template_area') is not None:
+            p['template_roi'] = self.cfg['template_area']
         if p.get('scale_source') == 'lens_shift':
             if self.cfg.get('k_lens_shift'):
                 p['scale_source'] = 'manual'
@@ -451,6 +460,52 @@ class FocusSession:
 
     # -- glow ------------------------------------------------------------
 
+    def set_area(self, key, area, shape, restart_glow=False):
+        '''Set (or remove: None) 'template_area' / 'glow_area'; False if it is
+        too small. *restart_glow*: the glow mode is on, start its maxima anew.'''
+        if area is not None:
+            area = GM.clip_roi(area, shape)
+            if area is None:
+                return False
+            area = list(area)
+        self.cfg[key] = area
+        if key == 'template_area':
+            self.reset_scale()
+            t = self.last_template
+            if area is not None and t is not None and not all(
+                    area[0] <= x <= area[2] and area[1] <= y <= area[3] for x, y in t.tips):
+                # it was found somewhere else: not the template the user means
+                self.last_template = self.last_template_time = self.axis_hint = None
+        elif restart_glow:
+            self.glow_start()
+        self.save()
+        return True
+
+    def _spot_frame(self, gray, area):
+        '''False for a frame whose brightest place says nothing about the hot
+        spot, because the microscope lighting is on.
+
+        With a glow area the lighting of the room may stay on, so a bright
+        frame is not enough: the brightness outside the area is compared with
+        that during the glow mode. When it falls, the lighting has just been
+        switched off, and the maxima start anew.'''
+        if area is None:
+            return not GM.is_lit(gray)
+        st = self.glow
+        x0, y0, x1, y1 = area
+        g = np.asarray(gray, float)[::8, ::8].copy()
+        g[(y0 + 7) // 8:(y1 + 7) // 8, (x0 + 7) // 8:(x1 + 7) // 8] = np.nan
+        if not np.isfinite(g).any():
+            return True
+        level = float(np.nanmean(g))
+        if st.ref_level is None or level < st.ref_level - 8:
+            if st.ref_level is not None:
+                st.G_max, st.N_min, st.spot, st.spots = 0.0, float('inf'), None, []
+                st.recent_from = len(st.history)
+            st.ref_level = st.low_level = level
+        st.low_level = min(st.low_level, level)
+        return level <= st.low_level + 8 or not GM.is_lit(gray)
+
     def glow_start(self):
         '''Start the glow mode. A lit measurement is not required: without it
         G is still measured, only the spot position relative to the lens axis
@@ -466,39 +521,47 @@ class FocusSession:
         d_mm (spot to lens) is measured from the last seen template; if that
         frame had no fiber (a small object is heated instead), s_mm is too.
         Frames with the lighting on do not change the spot.'''
+        gray = GM.to_gray(gray)
+        area = GM.clip_roi(self.cfg.get('glow_area'), gray.shape)
+        dark = self._spot_frame(gray, area)
         ref = self.last
         tmpl = self.last_template
-        no_fiber = tmpl is not None and not tmpl.ok
+        no_fiber = tmpl is not None and (not tmpl.ok or bool(self.cfg.get('no_fiber')))
         if no_fiber:
             ref = tmpl                   # an older fiber line is not valid any more
-        fiber = ref.fiber if ref is not None else None
-        cross = ref.cross if ref is not None and ref.ok else None
+        fiber = ref.fiber if ref is not None and not self.cfg.get('no_fiber') else None
+        cross = ref.cross if ref is not None and ref.ok and fiber is not None else None
         gl = GM.glow_metric(gray, fiber, ref_point=cross,
                             template=(tmpl.mid, tmpl.axis) if tmpl is not None else None,
-                            area_level=float(self.cfg.get('glow_area_level', 0.3)))
+                            area_level=float(self.cfg.get('glow_area_level', 0.3)), roi=area)
         now = time.time()
         st = self.glow
         st.history.append((now - (self._glow_t0 or now), gl.G if gl.ok else 0.0,
                            gl.n_px if gl.ok else float('nan')))
         t_last = st.history[-1][0]
-        recent = [h for h in st.history if h[0] >= t_last - window_s]
+        recent = [h for h in st.history[st.recent_from:] if h[0] >= t_last - window_s]
         st.G = float(np.median([h[1] for h in recent])) if recent else 0.0
         ns = [h[2] for h in recent if np.isfinite(h[2])]
         st.N = float(np.median(ns)) if ns else float('nan')
-        if ns and gl.ok:
+        # with the lighting on inside a glow area the values are not of the glow
+        counts = dark or area is None
+        if ns and gl.ok and counts:
             st.N_min = min(st.N_min, st.N)
         st.n_avg = len(recent)
-        st.G_max = max(st.G_max, st.G)
+        if counts:
+            st.G_max = max(st.G_max, st.G)
         st.percent = 100.0 * st.G / st.G_max if st.G_max > 0 else 0.0
         st.saturated = gl.saturated
-        if gl.ok and not GM.is_lit(gray):
+        if gl.ok and dark:
             st.spots = [q for q in st.spots if q[0] >= t_last - window_s] + [(t_last, gl.x, gl.y)]
             st.spot = tuple(float(v) for v in np.median([q[1:] for q in st.spots], axis=0))
             st.s_mm = gl.s_px * ref.k_mm_per_px if cross is not None or no_fiber else float('nan')
             if tmpl is not None:
                 st.d_mm = self._spot_distance(st.spot, tmpl)[2]
         if len(st.history) > 5000:
-            st.history = st.history[-5000:]
+            cut = len(st.history) - 5000
+            st.history = st.history[cut:]
+            st.recent_from = max(0, st.recent_from - cut)
         return st, gl
 
     def glow_stop(self):

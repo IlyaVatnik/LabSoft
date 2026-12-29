@@ -55,6 +55,11 @@ The program to make impulses.
   first a lit frame with the template, then *Свечение* shows the spot position relative to the
   lens axis and its distance d from the lens. If the template body is out of the frame, set
   `template_side` to `up` or `down` (otherwise it could be confused with the fork holders).
+* **Search areas** (*Область шаблона*, *Область свечения*): press the button and draw a rectangle on the
+  picture; ✕ removes it. The template is then looked for only inside the light blue rectangle (it must
+  hold both prongs, one at each end, with a margin for the lens travel), the glowing spot only inside
+  the green one, so reflections elsewhere do not matter and the room light may stay on. Redraw them
+  after moving the camera. *Без волокна* skips the search for the fiber (much faster).
   *Настройки камеры…*: one window with the camera exposure and gain (live values of the driver,
   changed at once), *Автоматическая экспозиция*, *Всё автоматически* (exposure, white balance, focus),
   smoothing of the glow reading (`glow_avg_s`) and the driver's own dialog for the rest. The program

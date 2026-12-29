@@ -1490,6 +1490,98 @@ p, li { white-space: pre-wrap; }
        </layout>
       </widget>
      </widget>
+     <widget class="QWidget" name="focusAreaWidget">
+      <property name="geometry">
+       <rect>
+        <x>235</x>
+        <y>346</y>
+        <width>300</width>
+        <height>28</height>
+       </rect>
+      </property>
+      <layout class="QHBoxLayout" name="focusAreaLayout">
+       <property name="leftMargin">
+        <number>0</number>
+       </property>
+       <property name="topMargin">
+        <number>0</number>
+       </property>
+       <property name="rightMargin">
+        <number>0</number>
+       </property>
+       <property name="bottomMargin">
+        <number>0</number>
+       </property>
+       <item>
+           <widget class="QPushButton" name="focusTemplateAreaButton">
+            <property name="toolTip">
+             <string>Нажмите и обведите мышью на кадре оба выступа шаблона (голубая рамка): поиск только внутри неё</string>
+            </property>
+            <property name="text">
+             <string>Область шаблона</string>
+            </property>
+            <property name="checkable">
+             <bool>true</bool>
+            </property>
+           </widget>
+       </item>
+       <item>
+           <widget class="QPushButton" name="focusTemplateAreaClearButton">
+            <property name="maximumSize">
+             <size>
+              <width>28</width>
+              <height>16777215</height>
+             </size>
+            </property>
+            <property name="toolTip">
+             <string>Убрать область: искать шаблон по всему кадру</string>
+            </property>
+            <property name="text">
+             <string>✕</string>
+            </property>
+           </widget>
+       </item>
+       <item>
+           <widget class="QPushButton" name="focusGlowAreaButton">
+            <property name="toolTip">
+             <string>Нажмите и обведите мышью на кадре место нагрева (зелёная рамка): блики снаружи не мешают</string>
+            </property>
+            <property name="text">
+             <string>Область свечения</string>
+            </property>
+            <property name="checkable">
+             <bool>true</bool>
+            </property>
+           </widget>
+       </item>
+       <item>
+           <widget class="QPushButton" name="focusGlowAreaClearButton">
+            <property name="maximumSize">
+             <size>
+              <width>28</width>
+              <height>16777215</height>
+             </size>
+            </property>
+            <property name="toolTip">
+             <string>Убрать область: искать точку по всему кадру</string>
+            </property>
+            <property name="text">
+             <string>✕</string>
+            </property>
+           </widget>
+       </item>
+       <item>
+         <widget class="QCheckBox" name="focusNoFiberCheckBox">
+          <property name="toolTip">
+           <string>Фокус настраивается по мелким предметам: волокно не ищется, обработка быстрее</string>
+          </property>
+          <property name="text">
+           <string>Без волокна</string>
+          </property>
+         </widget>
+       </item>
+      </layout>
+     </widget>
      <widget class="QTabWidget" name="focusViewTabs">
       <property name="geometry">
        <rect>

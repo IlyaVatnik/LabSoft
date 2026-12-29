@@ -31,6 +31,7 @@ Main entry points
 '''
 
 from dataclasses import dataclass, field
+import dataclasses
 import math
 
 import numpy as np
@@ -55,6 +56,8 @@ DEFAULT_PARAMS = dict(
     template_polarity='bright',  # 'bright' (white print on dark background), 'dark', 'auto'
     scale_source='tips',    # 'tips', 'fiber', 'manual'
     manual_scale_mm_per_px=None,
+    template_roi=None,      # (x0, y0, x1, y1): search for the prongs only there
+    no_fiber=False,         # there is no fiber in the frame: do not search for it
 )
 
 
@@ -118,6 +121,7 @@ class GlowResult:
     t_px: float = float('nan')  # distance of the spot from the tip line along the lens axis, px
     saturated: bool = False
     n_px: int = 0               # pixels of the spot above area_level of its peak contrast
+    at_edge: bool = False       # at the border of the search rectangle: may be a part of something outside
 
 
 # --------------------------------------------------------------------------
@@ -493,7 +497,7 @@ def find_tips(gray, fiber, params=None):
         return [], dict(info, reason='no background band')
     bg = float(np.median(vals))
     mad = float(np.median(np.abs(vals - bg))) * 1.4826 + 1.0
-    hi = float(np.percentile(rot[valid & (np.arange(h)[:, None] < fiber_row - 20)], 99.5))
+    hi = float(np.percentile(rot[valid & (np.arange(h)[:, None] < fiber_row - 20)], p.get('hi_pct', 99.5)))
     lo = float(np.percentile(rot[valid & (np.arange(h)[:, None] < fiber_row - 20)], 0.5))
     contrast_up, contrast_dn = hi - bg, bg - lo
     pol = p.get('template_polarity', 'bright')
@@ -576,7 +580,12 @@ def find_tips(gray, fiber, params=None):
     prot[~np.isfinite(front)] = -1e9
     peaks = []
     work = prot.copy()
-    for _ in range(2):
+    zones = p.get('tip_zones')      # one prong in each: parts (from, to) of the width
+    for q in range(2):
+        if zones is not None:
+            work = np.full(w, -1e9)
+            xa, xb = int(zones[q][0] * w), int(zones[q][1] * w)
+            work[xa:xb] = prot[xa:xb]
         i = int(np.argmax(work))
         if work[i] < 8:          # prongs must stick out at least 8 px
             break
@@ -614,6 +623,13 @@ def find_tips(gray, fiber, params=None):
         tips.append((float(q[0]), float(q[1])))
     info['coverage'] = cols.size / float(max(1, len(vc)))     # part of the front taken by the template
     info['protrusion_px'] = [float(prot[i]) for i in sorted(peaks)]
+    # how far the front falls back beside each tip, on the side where it falls
+    # less: large for a prong, small for a bend of the template body
+    info['drop_px'] = []
+    d = int(0.07 * w)
+    for i in sorted(peaks):
+        sides = [prot[i] - max(float(prot[j]), 0.0) for j in (i - d, i + d) if vc[0] <= j <= vc[-1]]
+        info['drop_px'].append(float(min(sides)) if sides else 0.0)
     return tips, info
 
 
@@ -621,6 +637,87 @@ def _nominal_fiber_px(sep_px, p):
     '''Tip line -> focus (a fiber at d = bfl), px, scale from the prongs.'''
     gap_mm = p['bfl_mm'] - p['prong_offset_mm'] - p['lens_offset_mm']
     return max(50.0, gap_mm * sep_px / p['prong_sep_mm'])
+
+
+def clip_roi(roi, shape, min_px=20):
+    '''(x0, y0, x1, y1) as ints inside the frame, or None if nothing usable is left.'''
+    if roi is None or len(roi) != 4:
+        return None
+    h, w = shape[:2]
+    x0, x1 = sorted((int(round(roi[0])), int(round(roi[2]))))
+    y0, y1 = sorted((int(round(roi[1])), int(round(roi[3]))))
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    return (x0, y0, x1, y1) if x1 - x0 >= min_px and y1 - y0 >= min_px else None
+
+
+def _find_template_in(gray, roi, p, edge_px=16):
+    '''Prong tips inside the rectangle given by the user; the same result as
+    ``find_template``, but nothing outside the rectangle matters.
+
+    The cut-out is extended toward the focus with plain background, so that
+    ``find_tips`` sees a usual frame with the template in its far part.
+    A tip at the border of the rectangle is refused: the prong goes on outside.
+    '''
+    x0, y0, x1, y1 = roi
+    h, w = gray.shape
+    crop = gray[y0:y1, x0:x1]
+    ch, cw = crop.shape
+    # the user has framed the two prongs: they are at the two ends of the
+    # rectangle; reflections of the lens mount between them do not count
+    p = dict(p, tip_zones=((0.0, 0.4), (0.6, 1.0)), hi_pct=99.9)
+    side = p.get('template_side', 'auto')
+    if side not in ('up', 'down'):
+        if cw >= ch:
+            side = 'up' if (y0 + y1) / 2 <= h / 2 else 'down'
+        else:
+            side = 'left' if (x0 + x1) / 2 <= w / 2 else 'right'
+    # the strip nearest to the focus: plain background in front of the tips
+    n = max(4, (ch if side in ('up', 'down') else cw) // 20)
+    strip = dict(up=crop[-n:], down=crop[:n], left=crop[:, -n:], right=crop[:, :n])[side]
+    bg = float(np.median(strip))
+    noise = 1.4826 * float(np.median(np.abs(strip - bg)))
+    vertical = side in ('up', 'down')
+    pad = int(0.75 * (ch if vertical else cw)) + 80
+    ph, pw = (pad, cw) if vertical else (ch, pad)
+    tile = (bg + noise * np.random.default_rng(0).standard_normal((61, 67))).astype(crop.dtype)
+    fill = np.tile(tile, (ph // 61 + 1, pw // 67 + 1))[:ph, :pw]
+    before = side in ('down', 'right')
+    canvas = np.concatenate([fill, crop] if before else [crop, fill], axis=0 if vertical else 1)
+    H, W = canvas.shape
+    shift = np.array([x0 - (pad if side == 'right' else 0), y0 - (pad if side == 'down' else 0)], float)
+    c, e = dict(up=((W / 2, 0.98 * H), (1.0, 0.0)), down=((W / 2, 0.02 * H), (1.0, 0.0)),
+                left=((0.98 * W, H / 2), (0.0, 1.0)), right=((0.02 * W, H / 2), (0.0, 1.0)))[side]
+    line = FiberLine(c=np.array(c), e=np.array(e))
+    tips, info = find_tips(canvas, line, dict(p, template_side=side))
+    if len(tips) != 2:
+        return [], dict(info, reason=info.get('reason') or 'only one prong in the template area')
+    t1, t2 = np.array(tips[0]), np.array(tips[1])
+    sep = float(np.linalg.norm(t2 - t1))
+    u = (t2 - t1) / sep
+    if np.dot(u, line.e) < 0:
+        u = -u
+    if sep < 0.3 * (cw if vertical else ch) or np.dot(u, line.e) < math.cos(math.radians(25)):
+        return [], dict(info, reason='no two prongs in the template area')
+    # second pass: along the tip line, as in find_template
+    mid = (t1 + t2) / 2
+    ahead = np.array([-u[1], u[0]])
+    if np.dot(line.c - mid, ahead) < 0:
+        ahead = -ahead
+    c2 = mid + 0.9 * abs(np.dot(line.c - mid, ahead)) * ahead
+    tips2, info2 = find_tips(canvas, FiberLine(c=c2, e=u), dict(p, template_side=side))
+    if len(tips2) == 2 and max(np.linalg.norm(np.subtract(a, b))
+                               for a, b in zip(sorted(tips), sorted(tips2))) < 0.03 * max(h, w):
+        tips, info = tips2, info2
+    tips = [tuple(float(v) for v in np.array(t) + shift) for t in tips]
+    for x, y in tips:
+        # borders of the rectangle that are not borders of the frame
+        if (x0 > 0 and x - x0 < edge_px) or (x1 < w and x1 - x < edge_px) \
+                or (y0 > 0 and y - y0 < edge_px) or (y1 < h and y1 - y < edge_px):
+            return [], dict(info, reason='prong at the border of the template area')
+    if min(info['drop_px']) < 0.25 * max(info['drop_px']):
+        return [], dict(info, reason='only one prong in the template area')
+    info['near_edge'] = [i for i, (x, y) in enumerate(tips) if min(x, w - 1 - x) < 25]
+    return tips, info
 
 
 def find_template(gray, params=None):
@@ -636,9 +733,12 @@ def find_template(gray, params=None):
     The fork holders also look like two prongs, from the opposite edge. With
     template_side='auto' the template is told from them by its body, which
     must be seen along most of the frame edge; if only the prongs are in the
-    frame, set template_side to 'up' or 'down'.
+    frame, set template_side to 'up' or 'down', or give template_roi.
     '''
     p = dict(DEFAULT_PARAMS, **(params or {}))
+    roi = clip_roi(p.get('template_roi'), gray.shape)
+    if roi is not None:
+        return _find_template_in(gray, roi, p)
     h, w = gray.shape
     # template side: a point of the line at a depth f of the frame, direction, side for find_tips
     lines = dict(up=(lambda f: (w / 2, f * h), (1.0, 0.0), 'up'),
@@ -726,8 +826,8 @@ def measure(gray, params=None, hint=None, beam_point=None, axis_hint=None):
     gray = to_gray(gray)
     res = MeasureResult()
     tips, info = find_template(gray, p)
-    fiber = find_fiber(gray, p, hint)
-    if len(tips) != 2 and fiber is not None:
+    fiber = None if p.get('no_fiber') else find_fiber(gray, p, hint)
+    if len(tips) != 2 and fiber is not None and clip_roi(p.get('template_roi'), gray.shape) is None:
         # e.g. one prong visible, or a strongly rotated camera
         tips, info = find_tips(gray, fiber, p)
     if fiber is not None and len(tips) == 2 and not _in_front_of_template(fiber, tips, p):
@@ -842,7 +942,7 @@ def is_lit(gray, level=40, max_part=0.03):
 
 
 def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=250, min_contrast=15,
-                area_level=0.5, area_half_px=60, template=None):
+                area_level=0.5, area_half_px=60, template=None, roi=None, bg=None):
     '''Brightness of the glowing spot on the fiber (lighting off, laser on).
 
     The brightest spot is searched in the whole frame (lightly smoothed, so a
@@ -857,13 +957,34 @@ def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=
     *template* = (mid, axis) of the lens from a lit frame: t_px is then the
     distance of the spot from the tip line along the lens axis, and without
     a fiber s_px is its distance from the lens axis (+ to the right).
+    *roi* = (x0, y0, x1, y1): only this rectangle is looked at; the
+    background level is then taken along its border.
     '''
     gray = to_gray(gray)
+    roi = clip_roi(roi, gray.shape)
+    if roi is not None:
+        x0, y0, x1, y1 = roi
+        fh, fw = gray.shape
+        shift = np.array([x0, y0], float)
+        crop = gray[y0:y1, x0:x1]
+        border = np.concatenate([crop[:3].ravel(), crop[-3:].ravel(), crop[:, :3].ravel(), crop[:, -3:].ravel()])
+        out = glow_metric(
+            crop, None if fiber is None else dataclasses.replace(fiber, c=np.asarray(fiber.c, float) - shift),
+            None if ref_point is None else np.asarray(ref_point, float) - shift, band_px, win, sat_level,
+            min_contrast, area_level, area_half_px,
+            None if template is None else (np.asarray(template[0], float) - shift, template[1]),
+            bg=float(np.median(border)))
+        out.x += x0
+        out.y += y0
+        out.at_edge = bool(out.ok and ((x0 > 0 and out.x - x0 < 6) or (x1 < fw and x1 - 1 - out.x < 6)
+                                       or (y0 > 0 and out.y - y0 < 6) or (y1 < fh and y1 - 1 - out.y < 6)))
+        return out
     h, w = gray.shape
     out = GlowResult()
     if h < 3 or w < 3:
         return out
-    bg = float(np.median(gray))
+    if bg is None:
+        bg = float(np.median(gray))
     sm = cv2.GaussianBlur(gray, (0, 0), 1.5) if cv2 is not None else gray
     iy, ix = np.unravel_index(int(np.argmax(sm)), sm.shape)
     if fiber is not None:
@@ -959,8 +1080,9 @@ def scan_summary(xs, deltas, tol_mm):
 # --------------------------------------------------------------------------
 # overlay
 
-def draw_overlay(frame, res=None, glow=None, tol_ok=None):
-    '''Return a BGR copy of *frame* with the detected geometry drawn on it.'''
+def draw_overlay(frame, res=None, glow=None, tol_ok=None, template_roi=None, glow_roi=None):
+    '''Return a BGR copy of *frame* with the detected geometry and the search
+    rectangles (template: light blue, glow: green) drawn on it.'''
     img = np.asarray(frame)
     if img.ndim == 2:
         img = cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
@@ -968,6 +1090,10 @@ def draw_overlay(frame, res=None, glow=None, tol_ok=None):
         img = img.copy()
     h, w = img.shape[:2]
     th = max(1, w // 640)
+    for roi, colour in ((template_roi, (255, 200, 80)), (glow_roi, (80, 220, 80))):
+        roi = clip_roi(roi, img.shape)
+        if roi is not None:
+            cv2.rectangle(img, roi[:2], (roi[2] - 1, roi[3] - 1), colour, th)
     if res is not None and res.fiber is not None:
         f = res.fiber
         t0, t1 = _line_extent(f.c, f.e, (h, w))

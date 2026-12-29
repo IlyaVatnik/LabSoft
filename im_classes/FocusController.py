@@ -29,6 +29,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from common.Common import Worker
 from im_classes import GapMeasure as GM
+from im_classes.AreaPicker import AreaPicker
 from im_classes.FocusSession import FocusSession, load_scan_csv
 
 try:
@@ -80,6 +81,8 @@ class FocusController:
         self._dlg = None
         self._dlg_busy = False
         self._blocked = []
+        self.picker = AreaPicker(lambda: None if self._last_frame is None else self._last_frame.shape[:2], main)
+        self.picker.add(main.focusPreviewView)
 
         self.sig.frame.connect(self._on_frame)
         self.sig.log.connect(self._on_log)
@@ -135,6 +138,9 @@ class FocusController:
 
         right = QtWidgets.QVBoxLayout()
         right.addWidget(m.focusViewTabs, 1)
+        # the row under the picture must not take width from the left column
+        m.focusAreaWidget.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        right.addWidget(m.focusAreaWidget)
         for name in ('focusDeltaLabel', 'focusAbsLabel', 'focusScaleLabel', 'focusGlowLabel',
                      'focusVerdictLabel'):
             lab = getattr(m, name)
@@ -163,7 +169,9 @@ class FocusController:
             m.glowTestPosBox.setValue(float(c['test_pos_mm']))
         if hasattr(m, 'focusCvCheckBox'):
             m.focusCvCheckBox.setChecked(bool(c.get('cv_enabled', True)))
+        m.focusNoFiberCheckBox.setChecked(bool(c.get('no_fiber')))
         self._update_scale_label()
+        self._show_areas()
 
     def _connect(self):
         m = self.m
@@ -194,10 +202,87 @@ class FocusController:
             box.valueChanged.connect(setter)
         if hasattr(m, 'focusCvCheckBox'):
             m.focusCvCheckBox.toggled.connect(self.toggle_cv)
+        for key, (button, clear, _) in self._area_widgets().items():
+            button.toggled.connect(lambda on, k=key: self.pick_area(k, on))
+            clear.clicked.connect(lambda _=False, k=key: self._set_area(k, None))
+        m.focusNoFiberCheckBox.toggled.connect(self.toggle_no_fiber)
 
     def _set_cfg(self, key, value):
         self.session.cfg[key] = value
         self.session.save()
+
+    # -- search areas ------------------------------------------------------
+
+    def _area_widgets(self):
+        m = self.m
+        return {'template_area': (m.focusTemplateAreaButton, m.focusTemplateAreaClearButton, 'Область шаблона'),
+                'glow_area': (m.focusGlowAreaButton, m.focusGlowAreaClearButton, 'Область свечения')}
+
+    def _show_areas(self):
+        for key, (button, clear, name) in self._area_widgets().items():
+            is_set = self.session.cfg.get(key) is not None
+            button.setText(name)
+            clear.setEnabled(is_set)
+
+    def pick_area(self, key, on):
+        '''The button is pressed: the next rectangle drawn on the picture is the area.'''
+        widgets = self._area_widgets()
+        button, _, name = widgets[key]
+        if not on:
+            self.picker.cancel()
+            return
+        if self._last_frame is None or not self.loop_running:
+            self.m.logWarningText(name + ': нет кадра, подключите камеру')
+            button.setChecked(False)
+            return
+        for k, w in widgets.items():
+            if k != key:
+                w[0].setChecked(False)
+        self.m.focusViewTabs.setCurrentWidget(self.m.focusPreviewPage)
+        what = 'оба выступа одной рамкой, с запасом на ход линзы' if key == 'template_area' \
+            else 'место нагрева, без бликов держателя'
+        self.m.logText('%s: обведите мышью на кадре %s' % (name, what))
+
+        def done(area):
+            button.setChecked(False)
+            self._set_area(key, area)
+        self.picker.start(done)
+
+    def _set_area(self, key, area):
+        name = self._area_widgets()[key][2]
+        shape = self._last_frame.shape[:2] if self._last_frame is not None else (0, 0)
+
+        def job():
+            return self.session.set_area(key, area, shape, restart_glow=self._mode == 'glow')
+
+        def done(ok):
+            self._show_areas()
+            if not ok:
+                self.m.logWarningText(name + ': рамка слишком мала, область не изменена')
+            elif area is None:
+                self.m.logText(name + ' убрана: поиск по всему кадру')
+            elif key == 'template_area':
+                self.m.logText(name + ' задана. Проверьте на кадре с подсветкой, что жёлтые крестики '
+                                      'стоят на кончиках обоих выступов')
+            else:
+                self.m.logText(name + ' задана: точка ищется только внутри рамки')
+        if self.loop_running:
+            # in the camera loop: not in the middle of a frame
+            self._in_background(lambda: self._call_in_loop(job), done)
+        else:
+            done(job())
+
+    def toggle_no_fiber(self, on):
+        '''The fiber is not searched for: faster, and no false fiber.'''
+        self._set_cfg('no_fiber', bool(on))
+        if on and self.m.focusAlignButton.isChecked():
+            self.m.focusAlignButton.setChecked(False)
+
+    def _fiber_expected(self, what):
+        if self.session.cfg.get('no_fiber'):
+            self.m.logWarningText(what + ': стоит галочка «Без волокна», снимите её')
+            return False
+        return True
 
     def toggle_cv(self, on):
         '''Image processing in the live preview on/off. The modes that need a
@@ -219,7 +304,8 @@ class FocusController:
         m.camConnectButton.setText('Отключить' if connected else 'Подключить')
         m.camIndexBox.setEnabled(not connected)
         for w in (m.calibFiberButton, m.calibLensButton, m.fixFocusButton, m.focusScanButton,
-                  m.focusAlignButton, m.focusGlowButton, m.fixGlowFocusButton, m.focusFullFrameButton):
+                  m.focusAlignButton, m.focusGlowButton, m.fixGlowFocusButton, m.focusFullFrameButton,
+                  m.focusTemplateAreaButton, m.focusGlowAreaButton):
             w.setEnabled(connected)
         if getattr(self, '_burning', False):
             m.focusScanButton.setEnabled(False)
@@ -613,7 +699,9 @@ class FocusController:
 
     def _on_loop_stopped(self):
         self._set_camera_widgets(False)
-        for b in (self.m.focusAlignButton, self.m.focusGlowButton):
+        self.picker.cancel()
+        for b in (self.m.focusAlignButton, self.m.focusGlowButton,
+                  self.m.focusTemplateAreaButton, self.m.focusGlowAreaButton):
             b.blockSignals(True)
             b.setChecked(False)
             b.blockSignals(False)
@@ -627,7 +715,8 @@ class FocusController:
         self._last_frame = img
         tol_ok = None if not np.isfinite(delta) else abs(delta) <= self.session.tol_mm
         g = glow[1] if glow else None
-        over = GM.draw_overlay(img, res, g, tol_ok)
+        c = self.session.cfg
+        over = GM.draw_overlay(img, res, g, tol_ok, c.get('template_area'), c.get('glow_area'))
         self._show(self.m.focusPreviewView, over)
         if self._full_view is not None and self._full_view.isVisible():
             self._show(self._full_view, over)
@@ -674,6 +763,9 @@ class FocusController:
             v.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
             v.resize(960, 790)
             self._full_view = v
+            self.picker.add(v)
+            if self.picker.active:
+                v.setCursor(QtCore.Qt.CrossCursor)
         self._full_view.show()
         self._full_view.raise_()
 
@@ -725,7 +817,9 @@ class FocusController:
             if np.isfinite(st.N_min):
                 txt += ' (мин. %.0f)' % st.N_min
         if not gl.ok:
-            txt += ' — пятна нет'
+            txt += ' — пятна нет' + (' внутри области' if self.session.cfg.get('glow_area') else '')
+        elif gl.at_edge:
+            txt += ' — у края области: возможно, это блик снаружи'
         if np.isfinite(st.s_mm):
             txt += ', пятно %+.2f мм от оси линзы' % st.s_mm
         if np.isfinite(st.d_mm):
@@ -818,6 +912,9 @@ class FocusController:
     # calibration and focus
 
     def calibrate_fiber(self):
+        if not self._fiber_expected('Калибровка по волокну'):
+            return
+
         def done(r):
             res, _ = r
             if not res.ok:
@@ -865,6 +962,9 @@ class FocusController:
             self._in_background(self._measure_avg, done)
 
     def fix_focus(self):
+        if not self._fiber_expected('Зафиксировать фокус'):
+            return
+
         def done(r):
             res, _ = r
             try:
@@ -880,6 +980,9 @@ class FocusController:
     # alignment and glow
 
     def toggle_align(self, on):
+        if on and not self._fiber_expected('Юстировка'):
+            self.m.focusAlignButton.setChecked(False)
+            return
         if on and self.m.focusGlowButton.isChecked():
             self.m.focusGlowButton.setChecked(False)
         self._mode = 'align' if on else 'preview'
@@ -947,6 +1050,8 @@ class FocusController:
     # scan
 
     def toggle_scan(self):
+        if self._mode != 'scan' and not self._fiber_expected('Прогон'):
+            return
         if self._mode == 'scan':
             self._stop_scan.set()
             return
@@ -1173,6 +1278,8 @@ class FocusController:
             res, delta = None, float('nan')
             self.sig.log.emit('Проверка фокуса: ' + str(exc), True)
         ok, text = self.session.check(res, delta)
+        if self.session.cfg.get('no_fiber'):
+            text += ' (стоит галочка «Без волокна»)'
         self.sig.log.emit('Фокус в точке %.3f мм: %s' % (x, text), not ok)
         if ok:
             return True
