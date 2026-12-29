@@ -37,8 +37,8 @@ def _format_duration(seconds):
     return f"{m}:{s:02d}"
 
 
-_version_ = '2.6'
-_date_ = '2026.12.25'
+_version_ = '2.7'
+_date_ = '2026.12.29'
 
 LASER_VIEW = {  # state read from UC-2000: (text, style, tooltip)
     True: ('Лазер включён', 'background-color: #ff6060; font-weight: bold;', 'Нажмите, чтобы выключить'),
@@ -401,6 +401,12 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             params = f.readline().split()
             self.annealPowerBox.setValue(float(params[0]))
             self.annealSpeedBox.setValue(float(params[1]))
+            # start, stop, number of repeats: absent in files saved before V. 2.7
+            anneal_full = len(params) >= 5
+            if anneal_full:
+                self.annealStartPos.setValue(float(params[2]))
+                self.annealStopPos.setValue(float(params[3]))
+                self.Anneal_number.setValue(int(params[4]))
 
             for i in range(0, num_lines):
                 line = f.readline()
@@ -430,6 +436,9 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             f.close()
             self.fileEdit.setText(filename)
             self.logText("Successfully loaded configuration file " + filename)
+            if not anneal_full:
+                self.logWarningText("В файле нет координат отжига и числа повторов (старый формат): "
+                                    "в полях остались прежние значения")
         except:
             self.logWarningText("File loading failed: "
                                 + str(sys.exc_info()[1]))
@@ -458,7 +467,10 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             f.write(str(self.comboBox_proccesing_type.currentText()) + "\n")
 
             f.write(str(self.annealPowerBox.value()) + " ")
-            f.write(str(self.annealSpeedBox.value()))
+            f.write(str(self.annealSpeedBox.value()) + " ")
+            f.write(str(self.annealStartPos.value()) + " ")
+            f.write(str(self.annealStopPos.value()) + " ")
+            f.write(str(self.Anneal_number.value()))
 
             for i in range(0, num_lines):
                 x_item = self.tableWidget.item(i, 0)

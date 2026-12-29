@@ -25,6 +25,9 @@ The program to make impulses.
 * **Menu «Настройки»**: save / load the values of all input fields of the window (laser, shutter,
   anneal, ports, focus tab, …) to `ImpulseMaker_settings.json` (Ctrl+S), or to / from another file.
   The default file is loaded automatically at start. Shot tables and the code stay in .ims files.
+* **.ims file** keeps the shot table, the burning parameters, the code and the anneal settings: one line
+  *laser power, velocity, start, stop, number of repeats*. In files saved before V. 2.7 the line has only
+  the power and the velocity: they load too, with a warning, and the other anneal fields are not changed.
 * **Shutter** button shows the state read from the SC10 controller twice a second (also if the shutter
   was switched from its front panel): *Шаттер открыт* (red), *Шаттер закрыт*, *Шаттер: импульсы*
   (shots are running), *Шаттер: нет связи*. A press opens / closes the shutter.
