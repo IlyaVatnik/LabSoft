@@ -28,6 +28,7 @@ def describe(status):
 class LaserPowerMonitor(QtCore.QObject):
 
     updated = QtCore.pyqtSignal(str, bool)
+    stateRead = QtCore.pyqtSignal(object)   # True: the laser is on, False: off, None: no answer
 
     def __init__(self, main, label):
         super().__init__(main)
@@ -57,16 +58,21 @@ class LaserPowerMonitor(QtCore.QObject):
             laser = getattr(self.main, 'Laser', None)
             if laser is None or not laser.is_open:
                 self.updated.emit('Laser power: —', False)
+                self.stateRead.emit(None)
                 continue
+            commands = self.main.laserCommands
             try:
                 status = laser.readStatus()
             except Exception:
                 fails += 1
                 if fails >= MAX_FAILS:
                     self.updated.emit('Laser power: no answer from UC-2000', True)
+                    self.stateRead.emit(None)
                 continue
             fails = 0
             self.updated.emit(*describe(status))
+            if commands == self.main.laserCommands:      # not switched since this answer
+                self.stateRead.emit(status.is_on)
 
     def show(self, text, warning):
         self.label.setText(text)

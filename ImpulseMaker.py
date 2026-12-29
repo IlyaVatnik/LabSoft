@@ -12,6 +12,7 @@ from im_classes.CustomTable import CustomTable
 from im_classes.FocusController import FocusController
 from im_classes.LaserPowerMonitor import LaserPowerMonitor
 from im_classes.ShutterMonitor import ShutterMonitor
+from im_classes.StageMonitor import SharedMotor, StageMonitor
 from common.Common import Worker, CommonClass, resource_path
 from common import AppSettings
 from matplotlib.figure import Figure
@@ -38,6 +39,13 @@ def _format_duration(seconds):
 
 _version_ = '2.6'
 _date_ = '2026.12.25'
+
+LASER_VIEW = {  # state read from UC-2000: (text, style, tooltip)
+    True: ('Лазер включён', 'background-color: #ff6060; font-weight: bold;', 'Нажмите, чтобы выключить'),
+    False: ('Лазер выключен', '', 'Нажмите, чтобы включить (мощность — Laser power)'),
+    None: ('Лазер: нет связи', 'color: gray;',
+           'Контроллер лазера не подключён или не отвечает.\nНажатие отправит команду «выключить»'),
+}
 
 
 class MplCanvas(FigureCanvasQTAgg):
@@ -75,6 +83,8 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.isNotStarted = threading.Event()
         self.isNotStarted.set()
         self.laserIsOn = False
+        self.laserCommands = 0      # on/off commands sent so far
+        self.laserState = None      # shown on the button: True, False or None (unknown)
         # progress of the current modification (None when not started/resumed),
         # kept between a "Pause" and the next "Resume" so the process continues
         self._process_state = None
@@ -119,8 +129,15 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
 
         # measured laser power above the tabs (closed loop sensor of the laser)
         self.laserPower = LaserPowerMonitor(self, self.laserPowerLabel)
+        self.laserPower.stateRead.connect(self.showLaserState)
+        self.showLaserState(None)
         if not DEBUG:
             self.laserPower.start()
+
+        # coordinate of the stage above "Move by"
+        self.stagePosition = StageMonitor(self, self.stagePositionLabel)
+        if not DEBUG:
+            self.stagePosition.start()
 
         # state of the shutter on its button
         self.shutterState = ShutterMonitor(self, self.toggleShutterButton)
@@ -320,7 +337,7 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.startAnnealButton.clicked.connect(
             lambda: self.runThread(self.startAnneal))
         self.toggleShutterButton.clicked.connect(self.toggleShutter)
-        self.laserButton.toggled.connect(self.laserToggled)
+        self.laserButton.clicked.connect(self.laserClicked)
         self.laserStateChanged.connect(self.onLaserState)
         self.saveButton.clicked.connect(self.saveConfig)
         self.tableWidget.cellChanged.connect(self.cellChangeHandler)
@@ -1071,16 +1088,28 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         '''Switch the laser on (any thread) and report the state to the GUI.'''
         self.Laser.setOn()
         self.laserIsOn = True
+        self.laserCommands += 1
         self.laserStateChanged.emit(True, '', False)
 
     def laserOff(self):
         '''Switch the laser off (any thread) and report the state to the GUI.'''
         self.Laser.setOff()
         self.laserIsOn = False
+        self.laserCommands += 1
         self.laserStateChanged.emit(False, '', False)
 
-    def laserToggled(self, on):
-        '''"Laser ON" button: power from the "Laser power" field of the anneal box.'''
+    def setupMotor(self):
+        super().setupMotor()
+        if hasattr(self, 'Motor'):
+            self.Motor = SharedMotor(self.Motor)
+
+    def laserClicked(self):
+        '''Laser button: power from the "Laser power" field of the anneal box.
+        Switches on only if the laser is known to be off.'''
+        on = self.laserState is False
+        if not hasattr(self, 'Laser') or not self.Laser.is_open:
+            self.logWarningText('Лазер не подключён')
+            return
         self.laserButton.setEnabled(False)
         power = self.annealPowerBox.value()
 
@@ -1105,14 +1134,18 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
         self.runThread(job)
 
     def onLaserState(self, on, message, error):
-        self.laserButton.blockSignals(True)
-        self.laserButton.setChecked(on)
-        self.laserButton.blockSignals(False)
-        self.laserButton.setText('Laser OFF' if on else 'Laser ON')
-        self.laserButton.setStyleSheet('background-color: #ff6060; font-weight: bold;' if on else '')
+        if not error:       # after an error the state is shown by the next poll
+            self.showLaserState(on)
         self.laserButton.setEnabled(True)
         if message:
             (self.logWarningText if error else self.logText)(message)
+
+    def showLaserState(self, state):
+        self.laserState = state
+        text, style, tip = LASER_VIEW[state]
+        self.laserButton.setText(text)
+        self.laserButton.setStyleSheet(style)
+        self.laserButton.setToolTip(tip)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1145,7 +1178,8 @@ class MainApp(CommonClass, ui.Ui_MainWindow):
             pass
         self.laserPower.stop()
         self.shutterState.stop()
-        if self.laserIsOn:
+        self.stagePosition.stop()
+        if self.laserIsOn or self.laserState:
             try:
                 self.Laser.setOff()
             except Exception:

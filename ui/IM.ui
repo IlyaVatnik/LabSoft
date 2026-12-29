@@ -159,7 +159,7 @@
      <property name="geometry">
       <rect>
        <x>10</x>
-       <y>330</y>
+       <y>354</y>
        <width>221</width>
        <height>161</height>
       </rect>
@@ -520,10 +520,7 @@
             <string>Включить/выключить лазер (мощность — Laser power)</string>
            </property>
            <property name="text">
-            <string>Laser ON</string>
-           </property>
-           <property name="checkable">
-            <bool>true</bool>
+            <string>Лазер</string>
            </property>
           </widget>
          </item>
@@ -1474,19 +1471,6 @@ p, li { white-space: pre-wrap; }
           </property>
          </widget>
         </item>
-        <item row="6" column="0" colspan="2">
-         <widget class="QCheckBox" name="focusCvCheckBox">
-          <property name="toolTip">
-           <string>Выключите для быстрого просмотра: кадр без поиска волокна и шаблона. Юстировка, прогон, свечение и проверка при прожиге распознают всегда</string>
-          </property>
-          <property name="text">
-           <string>Распознавание на кадре</string>
-          </property>
-          <property name="checked">
-           <bool>true</bool>
-          </property>
-         </widget>
-        </item>
        </layout>
       </widget>
      </widget>
@@ -1571,6 +1555,24 @@ p, li { white-space: pre-wrap; }
            </widget>
        </item>
        <item>
+        <layout class="QVBoxLayout" name="focusChecksLayout">
+         <property name="spacing">
+          <number>2</number>
+         </property>
+         <item>
+         <widget class="QCheckBox" name="focusCvCheckBox">
+          <property name="toolTip">
+           <string>Выключите для быстрого просмотра: кадр без поиска волокна и шаблона. Юстировка, прогон, свечение и проверка при прожиге распознают всегда</string>
+          </property>
+          <property name="text">
+           <string>Распознавание на кадре</string>
+          </property>
+          <property name="checked">
+           <bool>true</bool>
+          </property>
+         </widget>
+         </item>
+         <item>
          <widget class="QCheckBox" name="focusNoFiberCheckBox">
           <property name="toolTip">
            <string>Фокус настраивается по мелким предметам: волокно не ищется, обработка быстрее</string>
@@ -1579,6 +1581,8 @@ p, li { white-space: pre-wrap; }
            <string>Без волокна</string>
           </property>
          </widget>
+         </item>
+        </layout>
        </item>
       </layout>
      </widget>
@@ -1740,7 +1744,7 @@ p, li { white-space: pre-wrap; }
        <x>10</x>
        <y>180</y>
        <width>221</width>
-       <height>150</height>
+       <height>174</height>
      </rect>
     </property>
     <property name="title">
@@ -1752,7 +1756,7 @@ p, li { white-space: pre-wrap; }
        <x>10</x>
        <y>20</y>
        <width>211</width>
-       <height>128</height>
+       <height>152</height>
       </rect>
      </property>
      <layout class="QGridLayout" name="StagesLayout">
@@ -1763,25 +1767,38 @@ p, li { white-space: pre-wrap; }
         </property>
        </widget>
       </item>
-      <item row="2" column="1">
+      <item row="3" column="1">
        <widget class="QLineEdit" name="MoveStagesField"/>
       </item>
-      <item row="2" column="0">
+      <item row="3" column="0">
        <widget class="QPushButton" name="MoveStagesButton">
         <property name="text">
          <string>Move by</string>
         </property>
        </widget>
       </item>
-      <item row="3" column="0">
+      <item row="4" column="0">
        <widget class="QPushButton" name="MoveToStagesButton">
         <property name="text">
          <string>Move to</string>
         </property>
        </widget>
       </item>
-      <item row="3" column="1">
+      <item row="4" column="1">
        <widget class="QLineEdit" name="MoveToStagesField"/>
+      </item>
+      <item row="2" column="0" colspan="2">
+       <widget class="QLabel" name="stagePositionLabel">
+        <property name="styleSheet">
+         <string notr="true">font-weight: bold;</string>
+        </property>
+        <property name="toolTip">
+         <string>Текущая координата подвижки; → — куда она сейчас едет</string>
+        </property>
+        <property name="text">
+         <string>Координата: —</string>
+        </property>
+       </widget>
       </item>
       <item row="1" column="0" colspan="2">
        <widget class="QPushButton" name="StagesToHomeButton">

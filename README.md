@@ -28,8 +28,11 @@ The program to make impulses.
 * **Shutter** button shows the state read from the SC10 controller twice a second (also if the shutter
   was switched from its front panel): *Шаттер открыт* (red), *Шаттер закрыт*, *Шаттер: импульсы*
   (shots are running), *Шаттер: нет связи*. A press opens / closes the shutter.
-* **Laser ON/OFF** button (below the shutter button in the anneal box) switches the CO2 laser on with
-  the power from *Laser power*.
+* **Laser** button (below the shutter button in the anneal box) shows the state read from UC-2000 twice
+  a second: *Лазер включён* (red), *Лазер выключен*, *Лазер: нет связи*. A press switches the laser on
+  (with the power from *Laser power*) or off; without an answer from UC-2000 it only sends "off".
+* **Координата** above *Move by*: the current coordinate of the stage; during a move the program waits
+  for (anneal, burning, *Stages to zeros*) — where the stage is going: *→ 73.000 мм*.
 * **Laser power** line above the tabs shows the power measured by the closed loop sensor of the
   laser (read from UC-2000 twice a second), in % of the rated power and in W, and the setpoint.
   The sensor is before the shutter, so the value does not depend on the shutter state. Orange —
