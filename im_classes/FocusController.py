@@ -695,7 +695,7 @@ class FocusController:
         self.m.threadpool.start(Worker(job))
 
     def _measure_avg(self):
-        return self._call_in_loop(lambda: self.session.measure_avg(self.cam.grab))
+        return self._call_in_loop(lambda: self.session.measure_avg(self.cam.grab_fresh))
 
     def _on_loop_stopped(self):
         self._set_camera_widgets(False)
@@ -1117,7 +1117,7 @@ class FocusController:
             res = self.session.last
             self.sig.frame.emit(self.session.last_frame, res, p.delta_mm, None)
 
-        summary = self.session.run_scan(self._scan_xs, move_to, self.cam.grab,
+        summary = self.session.run_scan(self._scan_xs, move_to, self.cam.grab_fresh,
                                         stop_event=self._stop_scan, on_point=on_point,
                                         log=lambda t, w: self.sig.log.emit(t, w),
                                         real_motion=motor is not None)

@@ -452,6 +452,62 @@ def _tip_subpixel(rot, front, i, thr, sign, half_cols=80, depth_px=6.0, area_dep
     return x_tip, y_tip
 
 
+def _tip_steepest(rot, front, i, sign, y0, half_cols=80, depth_px=6.0):
+    '''y of the tip near y0 from the steepest place of the edge, or None.
+
+    The edge of a translucent prong fades out over several px, so a level (50 %
+    of the brightness) moves outward by 1-2 px when the frame gets brighter
+    and the prong saturates. The place of the steepest fall does not move.
+    Per column it is the outermost fall of at least 35 % of the strongest
+    one (glints and seams inside the prong are farther in).'''
+    h, w = rot.shape
+    cols = np.arange(max(1, i - half_cols), min(w - 1, i + half_cols + 1))
+    edges = np.full(len(cols), np.nan)
+    for j, col in enumerate(cols):
+        if not np.isfinite(front[col]):
+            continue
+        r0 = int(front[col])
+        a, b = max(0, r0 - 14), min(h - 1, r0 + 9)
+        prof = rot[a:b, col - 1:col + 2].mean(1)
+        if len(prof) < 12 or prof.min() < 0:        # outside the frame
+            continue
+        fall = -sign * np.diff(gaussian_filter1d(prof, 1.0))
+        peaks = np.where((fall[1:-1] >= fall[:-2]) & (fall[1:-1] > fall[2:]) & (fall[1:-1] > 0))[0] + 1
+        if len(peaks):
+            k = peaks[fall[peaks] >= 0.35 * fall[peaks].max()][-1]
+            edges[j] = a + _subpixel_peak(fall, k) + 0.5
+    edges[np.abs(edges - y0) > 14] = np.nan
+    ok = np.isfinite(edges)
+    if ok.sum() < 7:
+        return None
+    med = np.full(len(edges), np.nan)       # outline without single glints
+    for j in range(len(edges)):
+        part = edges[max(0, j - 3):j + 4]
+        part = part[np.isfinite(part)]
+        if len(part) >= 3:
+            med[j] = np.median(part)
+    if not np.isfinite(med).any():
+        return None
+    sel = ok & np.isfinite(med)
+    sel[sel] = (med[sel] >= np.nanmax(med) - depth_px) & (np.abs(edges[sel] - med[sel]) < 2)
+    if sel.sum() < 7:
+        return None
+    x, y = cols[sel].astype(float), edges[sel]
+    x -= x.mean()
+    m = np.ones(len(x), bool)
+    for _ in range(3):
+        c = np.polyfit(x[m], y[m], 2)
+        r = y - np.polyval(c, x)
+        m = np.abs(r) < max(0.5, 2.5 * float(np.std(r[m])))
+        if m.sum() < 5:
+            return None
+    if c[0] < -1e-3:
+        xv = -c[1] / (2 * c[0])
+        if abs(xv) <= np.ptp(x) / 2 + 1:
+            return float(np.polyval(c, xv))
+    return float(np.median(y))
+
+
 def find_tips(gray, fiber, params=None):
     '''Find the prong tips of the template. Returns (tips, info).
 
@@ -608,6 +664,9 @@ def find_tips(gray, fiber, params=None):
             local_thr = bg + 0.5 * (level - bg)
         tip = _tip_subpixel(rot, front, i, local_thr, sign)
         if tip is not None:
+            y = _tip_steepest(rot, front, i, sign, tip[1])
+            if y is not None:
+                tip = (tip[0], y)
             tips_rot.append(tip)
             # a prong cut by the frame edge gives a biased tip
             rowv = np.where(valid[int(round(tip[1]))])[0] if 0 <= int(round(tip[1])) < h else vcols

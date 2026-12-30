@@ -315,6 +315,14 @@ class GapCamera:
         self.last_max = int(frame.max()) if frame.size else 0
         return frame
 
+    def grab_fresh(self, n_avg=5, skip=2):
+        '''``grab`` after a move of the stage: the first frames are dropped, the
+        driver may still hold one taken before or during the move.'''
+        if self._cap is not None:
+            for _ in range(skip):
+                self._read_frame()
+        return self.grab(n_avg)
+
     def grab(self, n_avg=5):
         '''Return an HxW float32 grayscale image averaged over *n_avg* frames.
 

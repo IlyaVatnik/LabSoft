@@ -191,7 +191,7 @@ def test_prongs_any_size(half_base, length):
     tips, info = G.find_tips(img, f)
     assert len(tips) == 2, info
     for (x, y), cx in zip(sorted(tips), (40, 1240)):
-        assert abs(x - cx) < 3 and abs(y - 380) < 3
+        assert abs(x - cx) < 3 and abs(y - 380) < 3.5      # a sharp wedge is blunted by the averaging
 
 
 def test_prongs_tilted_body():
@@ -311,3 +311,21 @@ def test_forks_alone_are_not_a_template():
     img = load(FRAMES[1])
     img[:500] = 10
     assert not G.measure(img).template_ok
+
+
+def _exposed(img, gain, gamma=2.2):
+    '''The frame as if exposed *gain* times longer, with clipping.'''
+    return np.round(np.clip((img / 255.0) ** gamma * gain, 0, 1) ** (1 / gamma) * 255).astype(np.float32)
+
+
+def test_tips_do_not_move_with_exposure():
+    '''Translucent prongs, normal and over-exposed: the 50 % level moved the
+    tip line by 15-25 um here.'''
+    for name, gains in (('lit_template_dark_bg.jpg', (0.25, 0.5, 1.5)),
+                        ('lit_template_fork_20261223.png', (0.5, 2, 4))):
+        img = G.to_gray(cv2.imread(os.path.join(DATA, name)))
+        ref = G.measure(img)
+        for gain in gains:
+            r = G.measure(_exposed(img, gain))
+            assert r.ok
+            assert abs(r.t_px - ref.t_px) * ref.k_mm_per_px * 1000 < 5, (name, gain)

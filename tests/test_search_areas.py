@@ -38,7 +38,7 @@ def test_any_rectangle_around_the_prongs(name):
                rng.integers(int(t[1][0]) + 18, 1281), rng.integers(int(low) + 18, 700)]
         r = G.measure(img, dict(template_roi=[int(v) for v in roi], no_fiber=True))
         assert r.template_ok and r.fiber is None, roi
-        assert error(r.tips, t) < 2, roi
+        assert error(r.tips, t) < 3, roi      # translucent prong: the steepest edge is ~2.6 px beyond the marked 50 % level
         assert r.axis[1] > 0.9
 
 

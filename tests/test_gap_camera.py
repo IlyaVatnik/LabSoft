@@ -44,3 +44,17 @@ def test_manual_exposure_stays_manual(drift):
     assert cap.value == -7 and not cap.auto
     cam.set_auto_exposure(True, others=False)
     assert cap.auto
+
+
+def test_frame_held_from_before_the_move_is_not_averaged():
+    import numpy as np
+
+    class Cap:
+        frames = [200] + [10] * 20      # the first one was taken before the move
+
+        def read(self):
+            return True, np.full((4, 4, 3), self.frames.pop(0), np.uint8)
+
+    cam = GapCamera()
+    cam._cap = Cap()
+    assert cam.grab_fresh(5).max() == 10
