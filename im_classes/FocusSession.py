@@ -38,6 +38,7 @@ DEFAULT_CONFIG = dict(
     template_jump_um=30.0,
     d0_mm=None,              # focus reference; None -> bfl_mm
     beam_point=None,         # (x, y) where the beam hits the fiber (from glow)
+    stage_axis=None,         # direction of the stage motion relative to the template (from a scan)
     focus_spot=None,         # focus area from the glow, relative to the template (see glow_fix)
     k_lens_shift=None,       # mm/px from the 5 mm lens shift calibration
     lens_shift_mm=5.0,
@@ -123,6 +124,7 @@ class ScanPoint:
     k_tips: float = float('nan')     # scale of this frame from the prong tips, mm/px
     k_mm_per_px: float = float('nan')  # scale used
     tips: tuple = ()
+    fiber_deg: float = float('nan')  # fiber to the lens plane, see FocusSession.fiber_deg
 
 
 @dataclass
@@ -399,9 +401,68 @@ class FocusSession:
             xs.append(hi)
         return xs
 
+    # -- angle of the fiber to the motion of the stage ----------------------
+
+    def fiber_deg(self, res):
+        '''Fiber to the lens plane, degrees; > 0: the right end of the fiber (in
+        the frame) is farther from the lens.'''
+        u, e = self._across(res), res.fiber.e
+        t = math.degrees(math.atan2(float(np.dot(e, res.axis)), float(np.dot(e, u))))
+        return (t + 90.0) % 180.0 - 90.0
+
+    def fiber_vs_stage_deg(self, res):
+        '''The same relative to the motion of the stage; None before a scan.'''
+        ax = self.cfg.get('stage_axis')
+        if not ax or ax.get('deg') is None or res is None or not res.ok:
+            return None
+        return self.fiber_deg(res) - float(ax['deg'])
+
+    def _stage_angle(self, side):
+        '''Angle of the fiber to the stage motion from the finished scan.
+
+        A fiber parallel to the motion gives a constant delta whatever the lens
+        and the beam are; otherwise delta(x) has the slope b = sin(psi) / cos(phi)
+        with phi = fiber to the lens plane. The sign of psi in the frame needs to
+        know where the fiber goes when x grows: *side* (+1 right, -1 left,
+        0 unknown). If unknown, it is taken from an earlier scan, or found from
+        two scans with different tilts: the stage axis must come out the same.
+        '''
+        good = [p for p in self.scan_points if p.ok and np.isfinite(p.fiber_deg)]
+        x, d = np.array([p.x for p in good]), np.array([p.delta_mm for p in good])
+        if len(good) < 5 or np.ptp(x) < 1.0:
+            return
+        b, a = np.polyfit(x, d, 1)
+        phi = float(np.median([p.fiber_deg for p in good]))
+        psi = math.degrees(math.asin(float(np.clip(b * math.cos(math.radians(phi)), -1, 1))))
+        noise = float(np.sqrt(np.sum((d - a - b * x) ** 2) / (len(x) - 2)))
+        # scatter of the points, and glints on the fiber: they shift its visible
+        # centre by up to ~0.5 px, smoothly, so the scatter does not show them
+        glints = 0.5 * float(np.median([p.k_mm_per_px for p in good])) / float(np.ptp(x))
+        err = math.degrees(math.hypot(noise / math.sqrt(float(np.sum((x - x.mean()) ** 2))), glints))
+        s = self.summary
+        s['stage_angle_deg'], s['stage_angle_err_deg'] = abs(psi), err
+        if err > 0.3:
+            return      # a bent fiber, a short or noisy scan: not a reference for the live angle
+        old = self.cfg.get('stage_axis') or {}
+        if not side:
+            side = old.get('side') or 0
+        if not side and old.get('phi') is not None and abs(old['phi'] - phi) > 0.3:
+            # stage axis = phi + side * psi must be the same in both scans
+            miss = {q: abs((phi + q * psi) - (old['phi'] + q * old['psi'])) for q in (1, -1)}
+            q = min(miss, key=miss.get)
+            if miss[-q] > 0.2 and miss[-q] > 3 * miss[q]:
+                side = q
+        self.cfg['stage_axis'] = dict(deg=phi + side * psi if side else None, side=side, phi=phi, psi=psi)
+        if side:
+            s['stage_angle_deg'] = -side * psi      # > 0: the right end is farther from the lens
+            s['stage_side'] = side
+        self.save()
+
     def run_scan(self, xs, move_to, grab, stop_event=None, on_point=None, sleep=time.sleep,
-                 log=None):
-        '''Move through xs, measure each point. Returns the summary dict.'''
+                 log=None, real_motion=True):
+        '''Move through xs, measure each point. Returns the summary dict.
+        *real_motion* False: no stage is connected, nothing to learn about it.'''
+        prev, sides = None, []
         self.scan_points = []
         self.scan_frames = {}
         ref_mid = None
@@ -426,6 +487,11 @@ class FocusSession:
                 pt.resid_px, pt.n_valid = res.fiber.resid_px, res.fiber.n_valid
                 pt.t_px, pt.k_tips, pt.k_mm_per_px = res.t_px, res.k_tips, res.k_mm_per_px
                 pt.t_spot_px = res.t_spot_px
+                pt.fiber_deg = self.fiber_deg(res)
+                if real_motion and prev is not None and x != prev[0]:
+                    sides.append(float(np.sign(x - prev[0])) * GM.motion_side(
+                        prev[1], gray, res, abs(x - prev[0]) / res.k_mm_per_px, self._across(res)))
+                prev = (x, gray)
                 pt.tips = tuple(tuple(map(float, q)) for q in res.tips)
                 if ref_mid is None:
                     ref_mid = res.mid.copy()
@@ -450,6 +516,10 @@ class FocusSession:
         good = [p for p in self.scan_points if p.ok]
         self.summary = GM.scan_summary([p.x for p in good], [p.delta_mm for p in good], tol)
         self.summary['n_total'] = len(self.scan_points)
+        if real_motion:
+            v = np.array(sides)
+            clear = len(v) >= 3 and abs(np.median(v)) > 0.1 and np.mean(np.sign(v) == np.sign(np.median(v))) >= 0.8
+            self._stage_angle(int(np.sign(np.median(v))) if clear else 0)
         return self.summary
 
     def _rescale_scan(self):

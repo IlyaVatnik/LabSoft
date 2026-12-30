@@ -1042,6 +1042,44 @@ def glow_metric(gray, fiber=None, ref_point=None, band_px=60, win=15, sat_level=
 
 
 # --------------------------------------------------------------------------
+# motion of the stage in the frame
+
+def motion_side(prev, cur, res, shift_px, across):
+    '''Which way the things carried by the stage (the fork, dust on the fiber)
+    went between two frames of a scan: > 0 along *across*, < 0 against it.
+
+    The frames are compared shifted by +shift_px and by -shift_px; the value is
+    the difference of the two correlations (about -1..1). Only the side of the
+    fiber is used: the template does not move. 0 if there is nothing to compare.
+    '''
+    h, w = np.shape(prev)[:2]
+    if not (4 <= shift_px <= 0.4 * w) or res.axis is None or res.fiber is None:
+        return 0.0
+    a, b = (cv2.GaussianBlur(np.asarray(g, np.float32), (0, 0), 1.5) for g in (prev, cur))
+    a, b = (g - cv2.GaussianBlur(g, (0, 0), 12) for g in (a, b))
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    t = (xx - res.mid[0]) * res.axis[0] + (yy - res.mid[1]) * res.axis[1]
+    f = (xx - res.fiber.c[0]) * res.fiber.normal[0] + (yy - res.fiber.c[1]) * res.fiber.normal[1]
+    area = ((t > 0.6 * res.t_px) & (np.abs(f) > 12)).astype(np.float32)      # the fiber itself says nothing
+    best = []
+    spread = 0.08 * shift_px
+    for side in (1, -1):
+        scores = [0.0]
+        for d in np.arange(-spread, spread + 2, 2.0):
+            v = side * (shift_px + d) * np.asarray(across)
+            M = np.float32([[1, 0, v[0]], [0, 1, v[1]]])
+            m = cv2.warpAffine(area, M, (w, h)) * area > 0.99
+            if m.sum() < 5000:
+                continue
+            p, q = cv2.warpAffine(a, M, (w, h))[m], b[m]
+            n = float(np.sqrt((p * p).sum() * (q * q).sum()))
+            if n > 0:
+                scores.append(float((p * q).sum()) / n)
+        best.append(max(scores))
+    return best[0] - best[1]
+
+
+# --------------------------------------------------------------------------
 # scan summary
 
 def scan_summary(xs, deltas, tol_mm):

@@ -54,7 +54,11 @@ The program to make impulses.
      within the tolerance, red — not. Repeat it after moving the periscope. The template is taken from the current frame, or, if it is not
      visible, from the last frame where it was: after moving the lens switch the lighting on first.
   3. *Прогон* drives the stage from *Start* to *Stop* of the anneal fields with the given step and
-     shows δ(x), the lens shift to recommend and the fiber tilt. *Сохранить* writes CSV + PNG.
+     shows δ(x), the lens shift to recommend and the angle between the fiber and the motion of the
+     stage (it does not depend on how the lens or the beam are tilted). The direction of the motion is
+     then remembered relative to the template (`stage_axis`), and the angle is shown live under the
+     picture: align the fiber to 0. Repeat the scan if the lens mount or the stage was turned.
+     *Сохранить* writes CSV + PNG.
   4. *Проверять фокус при прожиге* (main tab) checks the focus before shots in each point.
   *Распознавание на кадре* off — fast camera preview without image processing (alignment, scan,
   glow and the check during burning still measure). Template geometry is set in `focus_config.json`

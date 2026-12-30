@@ -802,8 +802,19 @@ class FocusController:
         sp = self.session.cfg.get('focus_spot')
         if sp:
             text += '; δ — от зоны фокуса (%+.2f мм от оси линзы)' % (sp['s_px'] * sp['k_mm_per_px'])
+        ang = self.session.fiber_vs_stage_deg(res)
+        if ang is not None:
+            text = self._stage_angle_text(ang) + '; ' + text
         m.focusAbsLabel.setText(text)
         self._update_scale_label(res)
+
+    @staticmethod
+    def _stage_angle_text(deg, side_known=True):
+        '''Fiber to the motion of the stage: 0 is the goal of the alignment.'''
+        text = 'угол волокна к ходу подвижки %.2f° (%.1f мкм/мм' % (abs(deg), abs(math.tan(math.radians(deg))) * 1000)
+        if side_known and abs(deg) >= 0.005:
+            text += ', правый край %s' % ('дальше от линзы' if deg > 0 else 'ближе к линзе')
+        return text + ')'
 
     def _update_scale_label(self, res=None):
         cfg = self.session.cfg
@@ -1108,7 +1119,8 @@ class FocusController:
 
         summary = self.session.run_scan(self._scan_xs, move_to, self.cam.grab,
                                         stop_event=self._stop_scan, on_point=on_point,
-                                        log=lambda t, w: self.sig.log.emit(t, w))
+                                        log=lambda t, w: self.sig.log.emit(t, w),
+                                        real_motion=motor is not None)
         self.sig.scanDone.emit(summary)
 
     def _block_for_scan(self, flag):
@@ -1172,6 +1184,13 @@ class FocusController:
         text = self._summary_text(summary)
         self.m.focusVerdictLabel.setText(text)
         self.m.logText('Прогон завершён: ' + text)
+        ax = self.session.cfg.get('stage_axis')
+        if ax and ax.get('deg') is not None and 'stage_side' in summary:
+            self.m.logText('Ход подвижки запомнен (%+.2f° к плоскости линзы): угол волокна к нему '
+                           'показывается под кадром, при юстировке сводите его к 0' % ax['deg'])
+        elif 'stage_angle_deg' in summary and not (ax and ax.get('deg') is not None):
+            self.m.logText('Живой угол к ходу подвижки пока не показать: по кадрам не видно, в какую сторону '
+                           'едет волокно. Измените наклон волокна больше чем на 0.3° и повторите прогон')
 
     @staticmethod
     def _summary_text(s):
@@ -1189,7 +1208,12 @@ class FocusController:
             text += '; сдвиньте линзу на %.0f мкм %s' % (
                 abs(f('lens_shift')) * 1000, 'к волокну' if f('lens_shift') > 0 else 'от волокна')
         if f('tilt_mrad') is not None:
-            text += '; перекос волокна к оси подвижки %.2f мрад' % f('tilt_mrad')
+            deg = f('stage_angle_deg')
+            if deg is None:         # an old file or a short scan
+                deg = abs(math.degrees(f('tilt_mrad') / 1000))
+            text += '; ' + FocusController._stage_angle_text(deg, f('stage_side') is not None)
+            if f('stage_angle_err_deg') is not None:
+                text += ' ±%.2f°' % f('stage_angle_err_deg')
             if f('bow') is not None:
                 text += ', изгиб %.0f мкм' % (f('bow') * 1000)
         if f('glow_G') is not None:

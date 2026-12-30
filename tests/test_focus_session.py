@@ -475,3 +475,80 @@ def test_focus_area_with_search_rectangles(lit):
     s.cfg['no_fiber'] = False
     res, delta = s.measure(lit)
     assert res.ok and s.in_spot(res) and abs(delta) < 0.05
+
+
+class TiltedRig:
+    '''A fiber with a fork carried by the stage along the direction *stage_deg*
+    (in the frame), +x to the right (side = 1) or to the left (-1); *turn_deg*:
+    the fiber is turned. *bare*: only the fiber is seen, no fork.'''
+
+    def __init__(self, lit, stage_deg, side=1, turn_deg=0.0, bare=False):
+        s = FocusSession(config=load_config(None))
+        r, _ = s.measure(lit)
+        self.lit, self.x = lit, 0.0
+        # a straight fiber instead of the real one, whose glints shift its visible centre by ~1 px
+        e = r.fiber.e if r.fiber.e[0] > 0 else -r.fiber.e
+        img = lit.copy()
+        x_fork = 1280 if bare else 890
+        img[620:, :x_fork] = float(np.median(lit[620:800, 100:800]))
+        p, q = r.cross - 1500 * e, r.cross + (1500 if bare else (x_fork - r.cross[0]) / e[0]) * e
+        cv2.line(img, tuple(int(round(16 * v)) for v in p), tuple(int(round(16 * v)) for v in q), 190., 4,
+                 cv2.LINE_AA, 4)
+        self.lit = img
+        self.c = tuple(float(v) for v in r.cross)
+        a = np.radians(stage_deg)
+        self.v = side * np.array([np.cos(a), np.sin(a)]) / r.k_mm_per_px     # px per mm
+        self.turn = turn_deg
+
+    def move_to(self, x):
+        self.x = x
+
+    def grab(self, n=1):
+        M = cv2.getRotationMatrix2D(self.c, -self.turn, 1.0)      # + : the right end goes down, away from the lens
+        M[:, 2] += self.v * (self.x - 2)
+        sh = cv2.warpAffine(self.lit, M, self.lit.shape[::-1], flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        out = self.lit.copy()
+        out[640:] = sh[640:]
+        return out
+
+
+def _scan(s, rig):
+    s.cfg['settle_s'] = 0
+    return s.run_scan(s.scan_positions(0, 4, 0.5), rig.move_to, rig.grab, sleep=lambda t: None)
+
+
+@pytest.mark.parametrize('side', [1, -1])
+def test_fiber_angle_to_the_stage(lit, side):
+    '''The scan gives the true angle, and the live value follows the fiber when
+    it is turned; the angle to the lens plane does not matter.'''
+    fiber = FocusSession(config=load_config(None)).measure(lit)[0].fiber.angle_deg()
+    s = FocusSession(config=load_config(None))
+    out = _scan(s, TiltedRig(lit, stage_deg=fiber - 2.0, side=side))      # the right end is 2 deg farther
+    assert out['stage_side'] == side
+    assert out['stage_angle_deg'] == pytest.approx(2.0, abs=0.15)
+    live = TiltedRig(lit, fiber - 2.0, side, turn_deg=-2.0)
+    live.x = 2
+    assert s.fiber_vs_stage_deg(s.measure(live.grab())[0]) == pytest.approx(0.0, abs=0.2)
+    out = _scan(s, live)                                                  # and a new scan agrees
+    assert abs(out['stage_angle_deg']) < 0.15
+
+
+def test_fiber_angle_side_from_two_scans(lit):
+    '''Nothing but the fiber in the frame: the side comes from the second scan.'''
+    fiber = FocusSession(config=load_config(None)).measure(lit)[0].fiber.angle_deg()
+    s = FocusSession(config=load_config(None))
+    rig = TiltedRig(lit, fiber - 2.0, side=-1, bare=True)
+    out = _scan(s, rig)
+    assert 'stage_side' not in out and out['stage_angle_deg'] == pytest.approx(2.0, abs=0.2)
+    assert s.fiber_vs_stage_deg(s.last) is None
+    rig.turn = -1.0
+    out = _scan(s, rig)
+    assert out['stage_side'] == -1 and out['stage_angle_deg'] == pytest.approx(1.0, abs=0.2)
+    assert s.fiber_vs_stage_deg(s.last) == pytest.approx(1.0, abs=0.2)
+
+
+def test_no_stage_no_axis(lit):
+    s = FocusSession(config=load_config(None))
+    s.cfg['settle_s'] = 0
+    out = s.run_scan([0, 1, 2, 3, 4, 5], lambda x: None, lambda n: lit, sleep=lambda t: None, real_motion=False)
+    assert s.cfg['stage_axis'] is None and 'stage_angle_deg' not in out
